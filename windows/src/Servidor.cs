@@ -39,12 +39,20 @@ namespace MiCine
         public readonly Identificacion Identificacion;
         /// <summary>Carátulas sacadas de un fotograma, para lo que no tiene imagen.</summary>
         public readonly Caratulas Caratulas;
+        /// <summary>Códigos para entrar en una tele sin teclear la contraseña.</summary>
+        public readonly Vinculos Vinculos = new Vinculos();
+        /// <summary>Subtítulos en español que faltan, de opensubtitles.com (si hay clave).</summary>
+        public readonly SubtitulosAuto Subtitulos;
+        /// <summary>Copias más ligeras (1080p, HEVC) para descargar en el móvil o la tablet.</summary>
+        public readonly Compresor Compresor;
 
         public int Puerto { get; private set; }
         public string Direccion { get; private set; }
         public bool Activo { get { return activo; } }
 
         TcpListener escucha;
+        /// <summary>Puerto 80, solo para que las Samsung antiguas (Orsay) instalen la app; null si no se pudo abrir.</summary>
+        TcpListener escuchaTeles;
         volatile bool activo;
         readonly HashSet<TcpClient> clientes = new HashSet<TcpClient>();
 
@@ -58,6 +66,8 @@ namespace MiCine
             string datos = Path.Combine(baseDir, "datos");
             Identificacion = new Identificacion(datos, biblioteca.Listar, config.Tmdb);
             Caratulas = new Caratulas(datos, conversor, biblioteca.Listar, biblioteca.Resolver);
+            Subtitulos = new SubtitulosAuto(datos, biblioteca.Listar, biblioteca.Resolver, Identificacion, conversor, config.OpenSubtitles);
+            Compresor = new Compresor(datos, conversor);
         }
 
         /// <summary>Empieza a escuchar. Devuelve null si va bien o el motivo si no.</summary>
@@ -86,11 +96,39 @@ namespace MiCine
             }
             activo = true;
             HashFalso.Preparar();
-            var hilo = new Thread(Aceptar) { IsBackground = true, Name = "MiCine: escucha" };
+            var principal = escucha;
+            var hilo = new Thread(delegate () { Aceptar(principal); }) { IsBackground = true, Name = "MiCine: escucha" };
             hilo.Start();
+            AbrirPuertoTeles(ip);
             Identificacion.Arrancar();
             Caratulas.Arrancar();
+            Subtitulos.Arrancar();
+            Compresor.Arrancar();
             return null;
+        }
+
+        /// <summary>
+        /// Las Samsung de 2011-2014 solo instalan apps propias pidiéndolas al puerto 80 (ver Orsay.cs). Si
+        /// MiCine solo escucha en este ordenador, o el puerto está ocupado, no pasa nada: esas teles no podrán
+        /// instalar la app, y lo demás sigue igual.
+        /// </summary>
+        void AbrirPuertoTeles(IPAddress ip)
+        {
+            if (Puerto == Orsay.PUERTO || IPAddress.IsLoopback(ip) || !Orsay.Hay) return;
+            TcpListener teles;
+            try
+            {
+                teles = new TcpListener(ip, Orsay.PUERTO);
+                teles.Start(16);
+                escuchaTeles = teles;
+            }
+            catch (SocketException)
+            {
+                Registro.Anotar("El puerto 80 está ocupado: las teles Samsung antiguas no podrán instalar la app de MiCine");
+                return;
+            }
+            var hilo = new Thread(delegate () { Aceptar(teles); }) { IsBackground = true, Name = "MiCine: teles antiguas" };
+            hilo.Start();
         }
 
         static IPAddress ResolverDireccion(string direccion)
@@ -108,17 +146,20 @@ namespace MiCine
         {
             activo = false;
             try { if (escucha != null) escucha.Stop(); } catch (Exception) { }
+            try { if (escuchaTeles != null) escuchaTeles.Stop(); } catch (Exception) { }
+            escuchaTeles = null;
             TcpClient[] abiertos;
             lock (clientes) { abiertos = new TcpClient[clientes.Count]; clientes.CopyTo(abiertos); }
             foreach (var c in abiertos) { try { c.Close(); } catch (Exception) { } }
             if (Conversor != null) Conversor.PararTodos();
             Identificacion.Parar();
             Caratulas.Parar();
+            Subtitulos.Parar();
+            Compresor.Parar();
         }
 
-        void Aceptar()
+        void Aceptar(TcpListener mia)
         {
-            var mia = escucha;
             while (activo)
             {
                 TcpClient c;
@@ -198,6 +239,8 @@ namespace MiCine
         public readonly string Ip;
         /// <summary>La IP de este ordenador por la que ha llegado la conexión (la que hay que darle a una tele).</summary>
         public readonly IPAddress IpLocal;
+        /// <summary>El puerto al que ha llegado: el de MiCine o el 80 de las teles antiguas.</summary>
+        public readonly int PuertoLocal;
 
         readonly byte[] buffer = new byte[65536];
         int ini, fin;
@@ -220,8 +263,10 @@ namespace MiCine
             var punto = (IPEndPoint)cliente.Client.RemoteEndPoint;
             IpRemota = punto.Address.IsIPv4MappedToIPv6 ? punto.Address.MapToIPv4() : punto.Address;
             Ip = IpRemota.ToString();
-            var local = ((IPEndPoint)cliente.Client.LocalEndPoint).Address;
+            var puntoLocal = (IPEndPoint)cliente.Client.LocalEndPoint;
+            var local = puntoLocal.Address;
             IpLocal = local.IsIPv4MappedToIPv6 ? local.MapToIPv4() : local;
+            PuertoLocal = puntoLocal.Port;
         }
 
         // ── lectura ──────────────────────────────────────────────────────

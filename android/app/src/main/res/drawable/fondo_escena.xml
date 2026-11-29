@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Muestra de los subtítulos: una «escena» oscura, como un fotograma de película (igual que en la tele). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <gradient
+        android:angle="315"
+        android:centerColor="#5A4634"
+        android:endColor="#1D1C24"
+        android:startColor="#3B4D66" />
+    <corners android:radius="12dp" />
+</shape>

@@ -57,7 +57,9 @@ namespace MiCine
                 case "GET /api/info": return new Ruta { Metodo = ApiInfo, SoloAdmin = false };
                 case "POST /api/logout": return new Ruta { Metodo = ApiLogout, SoloAdmin = false };
                 case "POST /api/progreso": return new Ruta { Metodo = ApiProgreso, SoloAdmin = false };
+                case "POST /api/descarga": return new Ruta { Metodo = ApiDescarga, SoloAdmin = false };
                 case "POST /api/cuenta/contrasena": return new Ruta { Metodo = ApiMiContrasena, SoloAdmin = false };
+                case "POST /api/vincular": return new Ruta { Metodo = ApiVincular, SoloAdmin = false };
                 case "POST /api/peliculas/borrar": return new Ruta { Metodo = ApiBorrarPelicula, SoloAdmin = true };
                 case "GET /api/identificar/buscar": return new Ruta { Metodo = ApiIdentificarBuscar, SoloAdmin = true };
                 case "POST /api/identificar": return new Ruta { Metodo = ApiIdentificar, SoloAdmin = true };
@@ -78,6 +80,7 @@ namespace MiCine
             switch (ruta)
             {
                 case "/api/estado": case "/api/login": case "/api/logout": case "/api/peliculas": case "/api/info": case "/api/progreso":
+                case "/api/vincular/pedir": case "/api/vincular/estado": case "/api/diag":
                     return true;
             }
             return ruta.StartsWith("/media/", StringComparison.Ordinal) || ruta.StartsWith("/caratula/", StringComparison.Ordinal);
@@ -97,6 +100,15 @@ namespace MiCine
                 consulta = Py.ParseQs(q);
                 cors = EsRutaDeApps(ruta);
 
+                // El puerto 80 solo está para que las Samsung antiguas instalen la app (ver Orsay.cs).
+                bool puertoTeles = con.PuertoLocal != servidor.Puerto;
+                if (metodo == "GET" && (ruta == Orsay.LISTA || ruta.Equals(Orsay.PAQUETE, StringComparison.OrdinalIgnoreCase)))
+                {
+                    ServirOrsay(ruta);
+                    return;
+                }
+                if (puertoTeles) throw new ErrorPeticion("No encontrado", 404);
+
                 if (metodo == "OPTIONS")
                 {
                     // Consulta previa del navegador antes de que la app de la tele llame a la API.
@@ -112,6 +124,7 @@ namespace MiCine
                     if (ruta == "/" || ruta == "/index.html") { EnviarEstatico("index.html"); return; }
                     if (ruta.StartsWith("/static/", StringComparison.Ordinal)) { EnviarEstatico(ruta.Substring("/static/".Length)); return; }
                     if (ruta == "/api/estado") { ApiEstado(); return; }
+                    if (ruta == "/api/diag") { ApiDiag(); return; }
                     string descarga;
                     if (Apps.Descargas.TryGetValue(ruta, out descarga))
                     {
@@ -138,6 +151,8 @@ namespace MiCine
                     if (Cabecera("X-MiCine") != "1") throw new ErrorPeticion("Petición rechazada", 403);
                     if (ruta == "/api/login") { ApiLogin(); return; }
                     if (ruta == "/api/configurar") { ApiConfigurar(); return; }
+                    if (ruta == "/api/vincular/pedir") { ApiVincularPedir(); return; }
+                    if (ruta == "/api/vincular/estado") { ApiVincularEstado(); return; }
                 }
 
                 string usuario = UsuarioActual();
@@ -430,6 +445,19 @@ namespace MiCine
             string ruta = Biblioteca.Resolver(relativa);
             string ext = ruta != null ? Py.Lower(Py.Sufijo(Path.GetFileName(ruta))) : "";
             string tipo;
+            if (Tipos.Videos.ContainsKey(ext))
+            {
+                int? descargando = Incompletos.Porcentaje(ruta);
+                if (descargando != null) throw new ErrorPeticion(Incompletos.Aviso(descargando.Value), 409);
+            }
+            if (Tipos.Videos.ContainsKey(ext) && consulta.ContainsKey("comprimida"))
+            {
+                // La copia ligera que preparó el Compresor para descargar en el móvil o la tablet.
+                string copia = servidor.Compresor.Copia(ruta);
+                if (copia == null) throw new ErrorPeticion("La copia para descargar aún no está lista", 409);
+                EnviarArchivo(copia, "video/x-matroska", true);
+                return;
+            }
             if (Tipos.Videos.ContainsKey(ext) && (consulta.ContainsKey("convertir") || consulta.ContainsKey("subtitulo")))
             {
                 ServirConversion(ruta);
@@ -557,6 +585,63 @@ namespace MiCine
             ResponderSesion(nombre, app);
         }
 
+        // ── teles sin teclado: vincular con un código ────────────────────
+
+        /// <summary>La tele pide un código de 6 cifras para enseñarlo en pantalla.</summary>
+        void ApiVincularPedir()
+        {
+            LeerCuerpo();
+            if (!Dlna.EsDeCasa(con.IpRemota) || PorTunel())
+                throw new ErrorPeticion("Solo se puede vincular una tele desde la red de casa", 403);
+            EnviarJson(servidor.Vinculos.Pedir(IpCliente()));
+        }
+
+        /// <summary>La tele pregunta (cada pocos segundos) si alguien ha escrito ya su código.</summary>
+        void ApiVincularEstado()
+        {
+            var datos = LeerCuerpo();
+            string usuario = servidor.Vinculos.Estado(Py.Recortar(Py.Str(datos.Obtener("secreto", "")), 100));
+            if (usuario == null) throw new ErrorPeticion("El código ha caducado. Pide otro.", 404);
+            if (usuario == "") { EnviarJson(new Objeto { { "pendiente", true } }); return; }
+            Registro.Anotar("«" + usuario + "» ha vinculado una tele (" + IpCliente() + ")");
+            ResponderSesion(usuario, true);
+        }
+
+        /// <summary>Desde la web: «Vincular una tele» con el código que enseña la tele.</summary>
+        void ApiVincular(string usuario)
+        {
+            var datos = LeerCuerpo();
+            string codigo = Py.Recortar(Py.Strip(Py.Str(datos.Obtener("codigo", ""))), 20);
+            if (servidor.Vinculos.Aprobar(codigo, usuario) == null)
+                throw new ErrorPeticion("Ese código no existe o ha caducado. Mira el que sale ahora en la tele.", 404);
+            EnviarJson(new Objeto { { "ok", true } });
+        }
+
+        /// <summary>Para averiguar qué le pasa a la app de una tele: con MICINE_DLNA_REGISTRO=1 se apunta en
+        /// datos\dlna-registro.txt lo que cuente (sin eso, no se guarda nada).</summary>
+        void ApiDiag()
+        {
+            var dlna = servidor.Dlna;
+            if (dlna != null && Dlna.EsDeCasa(con.IpRemota))
+                dlna.Rastro("app " + con.Ip + ": " + Py.Recortar(Primero("m"), 600).Replace('\r', ' ').Replace('\n', ' '));
+            EnviarBytes(new byte[0], "text/plain", 204, null);
+        }
+
+        /// <summary>widgetlist.xml y el paquete de la app para las Samsung antiguas (solo desde la red de casa).</summary>
+        void ServirOrsay(string ruta)
+        {
+            if (!Orsay.Hay || !Dlna.EsDeCasa(con.IpRemota) || PorTunel()) throw new ErrorPeticion("No encontrado", 404);
+            string ip = con.IpLocal.ToString();
+            if (ruta == Orsay.LISTA)
+            {
+                Registro.Anotar("Una tele Samsung antigua (" + con.Ip + ") está instalando la app de MiCine");
+                EnviarBytes(Orsay.Lista(ip, con.PuertoLocal, servidor.Puerto), "application/xml; charset=utf-8", 200,
+                    Lista("Cache-Control", "no-store"));
+                return;
+            }
+            EnviarBytes(Orsay.Paquete("http://" + ip + ":" + servidor.Puerto), "application/zip", 200, Lista("Cache-Control", "no-store"));
+        }
+
         // ── API con sesión ───────────────────────────────────────────────
 
         void ApiLogout(string usuario)
@@ -676,6 +761,7 @@ namespace MiCine
             string ruta = Biblioteca.Resolver(Primero("ruta"));
             string ext = ruta != null ? Py.Lower(Py.Sufijo(Path.GetFileName(ruta))) : "";
             if (ruta == null || !Tipos.Videos.ContainsKey(ext)) throw new ErrorPeticion("Esa película ya no existe", 404);
+            if (!consulta.ContainsKey("clave")) servidor.Subtitulos.Prioridad(Primero("ruta")); // si le faltan subtítulos en español, ya
             var conversor = servidor.Conversor;
             if (conversor != null && consulta.ContainsKey("clave"))
             {
@@ -703,6 +789,28 @@ namespace MiCine
                 throw new ErrorPeticion("Datos de progreso no válidos");
             Almacen.GuardarProgreso(usuario, (string)ruta, Py.ANumero(segundos), Py.ANumero(duracion));
             EnviarJson(new Objeto { { "ok", true } });
+        }
+
+        /// <summary>
+        /// Antes de descargar en el móvil o la tablet: {ruta, empezar, cancelar}. Dice si se baja el original o una
+        /// copia ligera (1080p, HEVC) que MiCine prepara antes, con su progreso (ver <see cref="Compresor.Estado"/>).
+        /// </summary>
+        void ApiDescarga(string usuario)
+        {
+            var datos = LeerCuerpo();
+            string relativa = datos["ruta"] as string;
+            string ruta = relativa != null ? Biblioteca.Resolver(relativa) : null;
+            string ext = ruta != null ? Py.Lower(Py.Sufijo(Path.GetFileName(ruta))) : "";
+            if (ruta == null || !Tipos.Videos.ContainsKey(ext)) throw new ErrorPeticion("Esa película ya no existe", 404);
+            if (Equals(datos.Obtener("cancelar", false), true))
+            {
+                servidor.Compresor.Cancelar(ruta);
+                EnviarJson(new Objeto { { "ok", true } });
+                return;
+            }
+            int? descargando = Incompletos.Porcentaje(ruta);
+            if (descargando != null) throw new ErrorPeticion(Incompletos.Aviso(descargando.Value), 409);
+            EnviarJson(servidor.Compresor.Estado(ruta, Equals(datos.Obtener("empezar", false), true)));
         }
 
         void ApiMiContrasena(string usuario)

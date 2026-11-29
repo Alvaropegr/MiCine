@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Columna de secciones de la tele: oscuro sobre blanco con el mando encima, blanco la sección que se ve. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="#0B0B0F" android:state_focused="true" />
+    <item android:color="#FFFFFF" android:state_selected="true" />
+    <item android:color="#8A8A95" />
+</selector>

@@ -395,3 +395,21 @@ fun Catalogo.paginaSeccion(seccion: Seccion, descargadas: Set<String> = emptySet
 /** Búsqueda en una sección (o en todo, con [seccion] null). [consulta] ya normalizada. */
 fun Catalogo.buscar(consulta: String, seccion: String?, descargadas: Set<String> = emptySet()): List<Tarjeta> =
     fichasDe(seccion).filter { it.textoBusqueda.contains(consulta) }.sortedWith(alfabetico).map { tarjetaDe(it, descargadas) }
+
+// ---------- abecedario (tele) ----------
+
+/** Las letras del abecedario de la tele: «#» (números y signos) y de la A a la Z. */
+val LETRAS: List<Char> = listOf('#') + ('A'..'Z')
+
+/** La letra de un título en el abecedario: A-Z (sin acentos; la Ñ va con la N) o «#» (números y signos). */
+fun letraDe(titulo: String): Char {
+    val c = normalizar(titulo).trimStart { it.isWhitespace() || it in "¡¿\"'«([." }.firstOrNull()?.uppercaseChar()
+    return if (c != null && c in 'A'..'Z') c else '#'
+}
+
+/** Dónde empieza cada letra en una lista ordenada de la A a la Z: letra → posición ([desde] + índice) de su primer título. */
+fun primerasPorLetra(titulos: List<String>, desde: Int = 0): Map<Char, Int> {
+    val letras = LinkedHashMap<Char, Int>()
+    titulos.forEachIndexed { i, titulo -> letras.getOrPut(letraDe(titulo)) { desde + i } }
+    return letras
+}

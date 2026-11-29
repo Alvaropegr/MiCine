@@ -68,8 +68,10 @@ MC.dialogo = function (titulo, texto, botones) {
 };
 
 /** Diálogo con una lista vertical de opciones (por ejemplo, las versiones de una película).
-    actual: la opción marcada; alElegir(n) se llama con la elegida. VOLVER cierra sin elegir. */
-MC.elegir = function (titulo, opciones, actual, alElegir) {
+    actual: la opción marcada (y con el foco); alElegir(n) se llama con la elegida. VOLVER cierra sin elegir.
+    sinMarca: el foco empieza en «actual», pero sin la marca de «es la que hay puesta». */
+MC.elegir = function (titulo, opciones, actual, alElegir, sinMarca) {
+  var marcada = sinMarca ? -1 : actual;
   var lista = MC.h('div', { class: 'eleccion-lista' }), els = [];
   var modal = {
     i: actual || 0,
@@ -92,8 +94,8 @@ MC.elegir = function (titulo, opciones, actual, alElegir) {
     }
   };
   for (var k = 0; k < opciones.length; k++) {
-    els.push(MC.h('div', { class: 'eleccion-item' + (k === actual ? ' activo' : '') },
-      MC.h('span', { class: 'panel-marca' }, k === actual ? MC.icono('marca') : null), opciones[k]));
+    els.push(MC.h('div', { class: 'eleccion-item' + (k === marcada ? ' activo' : '') },
+      MC.h('span', { class: 'panel-marca' }, k === marcada ? MC.icono('marca') : null), opciones[k]));
     lista.appendChild(els[k]);
     (function (indice) {
       els[indice].addEventListener('click', function () {
@@ -122,14 +124,36 @@ MC.aviso = function (texto) {
   setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 3500);
 };
 
-/** La app está pensada para 1920×1080; en otras pantallas (o en el navegador) se escala. */
+/** La app está pensada para 1920×1080; en otras pantallas (o en el navegador) se escala.
+    Al abrir el teclado de la tele la ventana se queda más baja (solo cambia el alto): entonces no se
+    encoge la app, que se quedaría pequeña en una esquina; vuelve a medirse al cerrarlo. */
+var anchoVentana = 0;
 function ajustarEscala() {
   var raiz = document.getElementById('raiz');
+  if (MC.escribiendo() && window.innerWidth === anchoVentana) return;
+  anchoVentana = window.innerWidth;
+  window.scrollTo(0, 0);
   var escala = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
   var t = Math.abs(escala - 1) < 0.01 ? '' : 'scale(' + escala + ')';
   raiz.style.webkitTransform = t;
   raiz.style.transform = t;
 }
+
+/** Al escribir, la tele puede desplazar la pantalla para enseñar el campo encima de su teclado (la app
+    no se desplaza nunca a propósito): al salir del campo, todo vuelve a su sitio. */
+document.addEventListener('focusout', function (e) {
+  var campo = e.target;
+  function recolocar() {
+    window.scrollTo(0, 0);
+    for (var el = campo; el && el !== document; el = el.parentNode) {
+      if (el.scrollTop) el.scrollTop = 0;
+      if (el.scrollLeft) el.scrollLeft = 0;
+    }
+    ajustarEscala();
+  }
+  setTimeout(recolocar, 50);
+  setTimeout(recolocar, 600);
+});
 
 document.addEventListener('keydown', function (e) {
   var t = MC.tecla(e);

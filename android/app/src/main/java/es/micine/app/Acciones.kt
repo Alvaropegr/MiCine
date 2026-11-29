@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.launch
 import java.io.File
 
 /** Abre el reproductor con [pelicula] (por la red) o con su descarga [local] (sin red), donde se dejó. */
@@ -77,7 +79,7 @@ class Acciones(
                 v.progreso?.let { p ->
                     if (p.vista) add("vista") else if (p.enCurso) add("vas por ${formatoTiempo((p.segundos * 1000).toLong())}")
                 }
-                if (v.ruta in completas) add("en el móvil")
+                if (v.ruta in completas) add("en ${elAparato(actividad)}")
             }.joinToString(" · ")
         }
         MaterialAlertDialogBuilder(actividad)
@@ -103,46 +105,87 @@ class Acciones(
         val info = descarga?.let { descargas.info(it) }
         when {
             info?.estado == EstadoDescarga.COMPLETA ->
-                avisar("«${pelicula.titulo}» ya está en el móvil", "Ver descargas", verDescargas)
+                avisar("«${pelicula.titulo}» ya está en ${elAparato(actividad)}", "Ver descargas", verDescargas)
             info?.activa == true ->
                 MaterialAlertDialogBuilder(actividad)
                     .setTitle("¿Cancelar la descarga?")
                     .setMessage(pelicula.titulo)
                     .setPositiveButton("Cancelar descarga") { _, _ ->
-                        descargas.borrar(descarga)
+                        descargas.borrar(descarga, sesion.api())
                         alCambiar()
                     }
                     .setNegativeButton("Seguir descargando", null)
                     .show()
-            else -> {
-                val libre = descargas.espacioLibre()
-                if (pelicula.tamano > libre - 200L * 1024 * 1024) {
-                    MaterialAlertDialogBuilder(actividad)
-                        .setTitle("No hay espacio suficiente")
-                        .setMessage("«${pelicula.titulo}» ocupa ${formatoTamano(pelicula.tamano)} y en el móvil quedan ${formatoTamano(libre)} libres.")
-                        .setPositiveButton("Entendido", null)
-                        .show()
-                    return
-                }
-                val que = if (pelicula.esEpisodio) "episodio" else "película"
-                MaterialAlertDialogBuilder(actividad)
-                    .setTitle("Descargar $que")
-                    .setMessage("«${pelicula.titulo}» ocupa ${formatoTamano(pelicula.tamano)}. Podrás verlo sin conexión desde la pestaña Descargas.\n\nLibre en el móvil: ${formatoTamano(libre)}")
-                    .setPositiveButton("Descargar") { _, _ -> iniciarDescarga(pelicula) }
-                    .setNegativeButton("Cancelar", null)
-                    .show()
+            else -> preguntarDescarga(pelicula)
+        }
+    }
+
+    /**
+     * Antes de descargar se pregunta a MiCine: si la película pasa de 1080p o pesa mucho, prepara una copia más
+     * ligera (en una pantalla así no se nota la diferencia) y se dice lo que ocupará de verdad.
+     */
+    private fun preguntarDescarga(pelicula: Pelicula) {
+        actividad.lifecycleScope.launch {
+            val plan = try {
+                sesion.api().planDescarga(pelicula.ruta, empezar = false)
+            } catch (e: ErrorApi) {
+                avisar("No se pudo preparar la descarga: ${e.message}", null, null)
+                return@launch
             }
+            val ocupara = when (plan.estado) {
+                PlanDescarga.LISTA -> plan.tamano
+                PlanDescarga.COMPRIMIR -> plan.estimado.takeIf { it > 0 } ?: pelicula.tamano
+                PlanDescarga.PREPARANDO -> 0L // aún no se sabe; MiCine ya la está haciendo
+                else -> pelicula.tamano
+            }
+            val libre = descargas.espacioLibre()
+            val aparato = elAparato(actividad)
+            if (ocupara > libre - 200L * 1024 * 1024) {
+                MaterialAlertDialogBuilder(actividad)
+                    .setTitle("No hay espacio suficiente")
+                    .setMessage("«${pelicula.titulo}» ocupará ${formatoTamano(ocupara)} y en $aparato quedan ${formatoTamano(libre)} libres.")
+                    .setPositiveButton("Entendido", null)
+                    .show()
+                return@launch
+            }
+            val que = if (pelicula.esEpisodio) "episodio" else "película"
+            val mensaje = buildString {
+                if (plan.ligera) {
+                    append("«${pelicula.titulo}» pesa ${formatoTamano(pelicula.tamano)} en MiCine. Para $aparato se baja una copia a 1080p")
+                    if (ocupara > 0) append(" que ocupa unos ${formatoTamano(ocupara)}")
+                    append(", sin que se note la diferencia en la pantalla.")
+                    if (plan.estado != PlanDescarga.LISTA) append(" MiCine la prepara primero y después empieza a bajar sola.")
+                } else {
+                    append("«${pelicula.titulo}» ocupa ${formatoTamano(pelicula.tamano)}.")
+                }
+                append(" Podrás verlo sin conexión desde la pestaña Descargas.\n\nLibre en $aparato: ${formatoTamano(libre)}")
+            }
+            MaterialAlertDialogBuilder(actividad)
+                .setTitle("Descargar $que")
+                .setMessage(mensaje)
+                .setPositiveButton("Descargar") { _, _ -> iniciarDescarga(pelicula) }
+                .setNegativeButton("Cancelar", null)
+                .show()
         }
     }
 
     fun iniciarDescarga(pelicula: Pelicula) {
-        try {
-            descargas.iniciar(sesion.api(), pelicula, CatalogoActual.catalogo?.fichaDe(pelicula.ruta)?.obra)
-            avisar("Descargando «${pelicula.titulo}». Puedes seguir usando el móvil.", null, null)
-        } catch (e: Exception) {
-            avisar("No se pudo empezar la descarga: ${e.message}", null, null)
+        actividad.lifecycleScope.launch {
+            val api = sesion.api()
+            try {
+                val plan = api.planDescarga(pelicula.ruta, empezar = true)
+                descargas.iniciar(api, pelicula, CatalogoActual.catalogo?.fichaDe(pelicula.ruta)?.obra, plan)
+                val texto = if (plan.ligera && plan.estado != PlanDescarga.LISTA) {
+                    "MiCine está preparando «${pelicula.titulo}» a 1080p; empezará a bajar sola. Puedes seguir usando ${elAparato(actividad)}."
+                } else {
+                    "Descargando «${pelicula.titulo}». Puedes seguir usando ${elAparato(actividad)}."
+                }
+                avisar(texto, null, null)
+            } catch (e: Exception) {
+                avisar("No se pudo empezar la descarga: ${e.message}", null, null)
+            }
+            alCambiar()
         }
-        alCambiar()
     }
 
     /** Toque en la pestaña Descargas: se ve si terminó; si falló, se reintenta; si va a medias, se ofrece verla por la red. */
@@ -157,10 +200,17 @@ class Acciones(
             pelicula != null ->
                 MaterialAlertDialogBuilder(actividad)
                     .setTitle(descarga.titulo)
-                    .setMessage("Todavía se está descargando (${(info.fraccion * 100).toInt()} %). Mientras tanto puedes verlo por internet desde MiCine.")
+                    .setMessage(
+                        if (info.estado == EstadoDescarga.PREPARANDO) {
+                            "MiCine está preparando la copia para ${elAparato(actividad)} (${info.motivo ?: "un momento"}). Mientras tanto puedes verlo por la red."
+                        } else {
+                            "Todavía se está descargando (${(info.fraccion * 100).toInt()} %). Mientras tanto puedes verlo por internet desde MiCine."
+                        },
+                    )
                     .setPositiveButton("Ver ahora") { _, _ -> actividad.startActivity(intentReproductor(actividad, pelicula, null)) }
                     .setNegativeButton("Esperar", null)
                     .show()
+            info.estado == EstadoDescarga.PREPARANDO -> avisar(info.motivo ?: "MiCine está preparando la copia", null, null)
             else -> avisar("Todavía se está descargando (${(info.fraccion * 100).toInt()} %)", null, null)
         }
     }
@@ -168,9 +218,9 @@ class Acciones(
     fun confirmarBorrar(descarga: Descarga) {
         MaterialAlertDialogBuilder(actividad)
             .setTitle("¿Borrar la descarga?")
-            .setMessage("«${descarga.titulo}» se borrará del móvil. Seguirá disponible en MiCine.")
+            .setMessage("«${descarga.titulo}» se borrará ${delAparato(actividad)}. Seguirá disponible en MiCine.")
             .setPositiveButton("Borrar") { _, _ ->
-                descargas.borrar(descarga)
+                descargas.borrar(descarga, sesion.api())
                 alCambiar()
             }
             .setNegativeButton("Cancelar", null)

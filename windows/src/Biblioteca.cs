@@ -34,6 +34,8 @@ namespace MiCine
             { "fr", "Francés" }, { "fre", "Francés" }, { "fra", "Francés" }, { "it", "Italiano" }, { "ita", "Italiano" },
             { "de", "Alemán" }, { "ger", "Alemán" }, { "deu", "Alemán" }, { "pt", "Portugués" }, { "por", "Portugués" },
             { "ca", "Catalán" }, { "cat", "Catalán" }, { "forced", "forzados" },
+            // Los que baja MiCine (nombre.es.opensubtitles.srt): «Español (OpenSubtitles.com)», como piden ellos.
+            { "opensubtitles", "OpenSubtitles.com" },
         };
         public static readonly HashSet<string> ReservadosWindows = new HashSet<string>(StringComparer.Ordinal);
 
@@ -204,12 +206,14 @@ namespace MiCine
             foreach (string nombre in videos)
             {
                 long tamano, fecha;
+                int? descargando;
                 try
                 {
                     var fi = (FileInfo)info[nombre];
                     fi.Refresh();
                     tamano = fi.Length;
                     fecha = Py.Segundos(fi.LastWriteTimeUtc);
+                    descargando = Incompletos.Porcentaje(fi);
                 }
                 catch (Exception) { continue; }
                 string ext = Py.Lower(Py.Ext(nombre));
@@ -245,6 +249,8 @@ namespace MiCine
                     { "compat", Tipos.Compatibles.Contains(ext) ? "si" : Tipos.Depende.Contains(ext) ? "quizas" : "no" },
                     { "subtitulos", subtitulos },
                     { "poster", poster },
+                    // Porcentaje si aún se está descargando (aún no se puede ver); null si está completo
+                    { "descargando", descargando != null ? (object)(long)descargando.Value : null },
                 });
             }
             foreach (string c in Py.Ordenados(carpetas))

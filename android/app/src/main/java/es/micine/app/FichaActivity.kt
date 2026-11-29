@@ -440,12 +440,18 @@ class FichaActivity : AppCompatActivity() {
             botonVersiones.setOnClickListener {
                 acciones.elegirVersion(fila.titulo, fila.versiones) { acciones.reproducir(it) }
             }
-            itemView.nextFocusRightId = if (varias) R.id.botonVersiones else R.id.botonDescarga
+            itemView.nextFocusRightId = when {
+                varias -> R.id.botonVersiones
+                tele -> View.NO_ID // en la tele no hay botón de descarga
+                else -> R.id.botonDescarga
+            }
             botonDescarga.setOnClickListener { acciones.pulsarDescarga(fila.versiones) }
             pintarDescarga(fila)
         }
 
         fun pintarDescarga(fila: FilaFicha) {
+            botonDescarga.isVisible = !tele
+            if (tele) return
             val info = fila.versiones.firstNotNullOfOrNull { infos[it.ruta] }
             val completa = info?.estado == EstadoDescarga.COMPLETA
             iconoDescarga.isVisible = info?.activa != true
@@ -457,6 +463,7 @@ class FichaActivity : AppCompatActivity() {
             if (info?.activa == true) progresoDescarga.setProgressCompat((info.fraccion * 100).toInt(), true)
             botonDescarga.contentDescription = when {
                 completa -> "Descargado"
+                info?.estado == EstadoDescarga.PREPARANDO -> "MiCine lo está preparando; toca para cancelar"
                 info?.activa == true -> "Descargando; toca para cancelar"
                 else -> "Descargar para ver sin conexión"
             }

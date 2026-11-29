@@ -31,13 +31,20 @@ namespace MiCine
         readonly Label detalleError = new Label();
         readonly TextBox urlLocal, urlRed, carpeta;
         readonly Label etiquetaRed, pistaRed, cuantas, usuariosTexto;
-        readonly Button abrirLocal, copiarLocal, abrirRed, copiarRed, abrirCarpeta, cambiarCarpeta, anadirCarpeta;
+        readonly Button abrirLocal, copiarLocal, abrirRed, copiarRed, abrirCarpeta, cambiarCarpeta, anadirCarpeta, verPeliculas;
         readonly Label etiquetaOtras;
         readonly TextBox urlTele, urlMovil;
         readonly Button copiarTele, copiarMovil;
         readonly Button actualizarCaratulas, guardarTmdb, reidentificar;
         readonly TextBox claveTmdb;
         readonly Label tmdbTexto;
+        readonly TextBox claveOs, usuarioOs, contrasenaOs;
+        readonly ComboBox queOs;
+        readonly Button guardarOs;
+        readonly Label osTexto;
+        /// <summary>Lo que se ve en el campo de la contraseña cuando ya hay una guardada (no se muestra la de verdad).</summary>
+        const string CONTRASENA_GUARDADA = "••••••••••";
+        static readonly string[] ModosOs = { SubtitulosAuto.ANIME, SubtitulosAuto.TODO, SubtitulosAuto.NADA };
         readonly TableLayoutPanel listaCarpetas;
         string firmaCarpetas;
         readonly Button crearAdmin, gestionar, recuperar, aplicarPuerto, marcha;
@@ -105,9 +112,19 @@ namespace MiCine
             // ── direcciones ──
             var direcciones = Tema.Tarjeta();
             Tema.Fila(direcciones, Tema.Titulo("Cómo entrar"), null);
-            Tema.Fila(direcciones, Tema.Etiqueta("En este ordenador", Tema.Tenue, Tema.Letra(9f)), null);
+            // Ver las películas aquí mismo, en su propia ventana; al cerrarla, MiCine sigue en la bandeja.
+            verPeliculas = Tema.Boton("▶  Ver películas", true);
+            verPeliculas.Font = Tema.Negrita(11f);
+            verPeliculas.Padding = new Padding(14, 6, 14, 6);
+            verPeliculas.Margin = new Padding(0, 4, 0, 2);
+            var explicacion = Tema.Etiqueta("En su propia ventana. Al cerrarla, MiCine sigue funcionando para los demás aparatos.",
+                Tema.Tenue, Tema.Letra(8.75f));
+            explicacion.Margin = new Padding(0, 4, 0, 10);
+            Tema.Fila(direcciones, verPeliculas, null);
+            Tema.Fila(direcciones, explicacion, null);
+            Tema.Fila(direcciones, Tema.Etiqueta("En el navegador de este ordenador", Tema.Tenue, Tema.Letra(9f)), null);
             urlLocal = Tema.Campo(Tema.Negrita(12f));
-            abrirLocal = Tema.Boton("Abrir", true);
+            abrirLocal = Tema.Boton("Abrir", false);
             copiarLocal = Tema.Boton("Copiar", false);
             Tema.Fila(direcciones, urlLocal, Tema.Botonera(abrirLocal, copiarLocal));
             etiquetaRed = Tema.Etiqueta("En el móvil, la tablet, la tele o la app de Android", Tema.Tenue, Tema.Letra(9f));
@@ -165,6 +182,57 @@ namespace MiCine
             reidentificar = Tema.Boton("Volver a identificar", false);
             Tema.Fila(tarjetaTmdb, tmdbTexto, Tema.Botonera(reidentificar));
             conseguirClave.Click += delegate { AbrirUrl("https://www.themoviedb.org/settings/api"); };
+
+            // ── subtítulos en español (OpenSubtitles) ──
+            var tarjetaOs = Tema.Tarjeta();
+            var cuentaOs = Tema.Boton("Crear cuenta y clave", false);
+            cuentaOs.Margin = new Padding(0, 0, 0, 4);
+            Tema.Fila(tarjetaOs, Tema.Titulo("Subtítulos en español (OpenSubtitles)"), cuentaOs);
+            Tema.Fila(tarjetaOs, Tema.Etiqueta("MiCine busca en opensubtitles.com los subtítulos en español que falten y los deja junto al vídeo.\n" +
+                "Hace falta una cuenta gratuita (20 subtítulos al día) y una clave de API: en tu perfil de la web, «API consumers».",
+                Tema.Tenue, Tema.Letra(9f)), null);
+            var etiquetaClaveOs = Tema.Etiqueta("Clave de API", Tema.Tenue, Tema.Letra(9f));
+            etiquetaClaveOs.Margin = new Padding(0, 6, 0, 0);
+            Tema.Fila(tarjetaOs, etiquetaClaveOs, null);
+            claveOs = CampoEditable(true);
+            Tema.Fila(tarjetaOs, claveOs, null);
+            var etiquetaCuentaOs = Tema.Etiqueta("Usuario y contraseña de opensubtitles.com", Tema.Tenue, Tema.Letra(9f));
+            etiquetaCuentaOs.Margin = new Padding(0, 6, 0, 0);
+            Tema.Fila(tarjetaOs, etiquetaCuentaOs, null);
+            var cuentaFila = new TableLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill, ColumnCount = 2,
+                BackColor = Tema.Panel, Margin = new Padding(0), Padding = new Padding(0),
+            };
+            cuentaFila.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            cuentaFila.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            usuarioOs = CampoEditable(false);
+            contrasenaOs = CampoEditable(true);
+            cuentaFila.Controls.Add(usuarioOs, 0, 0);
+            cuentaFila.Controls.Add(contrasenaOs, 1, 0);
+            Tema.Fila(tarjetaOs, cuentaFila, null);
+            queOs = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Tema.Panel2, ForeColor = Tema.Texto,
+                Font = Tema.Letra(9.75f), Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 6, 8, 4),
+            };
+            queOs.Items.AddRange(new object[] { "Bajarlos solo para el anime", "Bajarlos para todo lo que no esté en español", "No bajar subtítulos" });
+            queOs.SelectedIndex = 0;
+            guardarOs = Tema.Boton("Guardar", false);
+            Tema.Fila(tarjetaOs, queOs, Tema.Botonera(guardarOs));
+            osTexto = Tema.Etiqueta("", Tema.Tenue, Tema.Letra(9f));
+            osTexto.Anchor = AnchorStyles.Left;
+            Tema.Fila(tarjetaOs, osTexto, null);
+            // OpenSubtitles pide este aviso donde se buscan o se eligen los subtítulos.
+            var creditoOs = new LinkLabel
+            {
+                Text = "Subtítulos proporcionados por OpenSubtitles.com", AutoSize = true, Font = Tema.Letra(8.5f),
+                LinkColor = Tema.Tenue, ActiveLinkColor = Tema.Texto, VisitedLinkColor = Tema.Tenue, LinkBehavior = LinkBehavior.HoverUnderline,
+                Margin = new Padding(0, 6, 0, 0),
+            };
+            creditoOs.LinkClicked += delegate { AbrirUrl("https://www.opensubtitles.com"); };
+            Tema.Fila(tarjetaOs, creditoOs, null);
+            cuentaOs.Click += delegate { AbrirUrl("https://www.opensubtitles.com/en/consumers"); };
 
             // ── usuarios ──
             var tarjetaUsuarios = Tema.Tarjeta();
@@ -255,7 +323,7 @@ namespace MiCine
             var marcoActividad = new Panel { Dock = DockStyle.Fill, BackColor = Tema.Panel, Padding = new Padding(10, 8, 10, 8), Margin = new Padding(0) };
             marcoActividad.Controls.Add(actividad);
 
-            Control[] filas = { cabecera, detalleError, direcciones, tarjetaPeliculas, tarjetaTmdb, tarjetaUsuarios, tarjetaTeles, tarjetaApps, opciones, tituloActividad, marcoActividad };
+            Control[] filas = { cabecera, detalleError, direcciones, tarjetaPeliculas, tarjetaTmdb, tarjetaOs, tarjetaUsuarios, tarjetaTeles, tarjetaApps, opciones, tituloActividad, marcoActividad };
             raiz.RowCount = filas.Length;
             for (int i = 0; i < filas.Length; i++)
             {
@@ -268,12 +336,15 @@ namespace MiCine
 
             // ── bandeja ──
             var menu = new ContextMenuStrip();
-            var abrirWeb = new ToolStripMenuItem("Abrir MiCine") { Font = new Font(menu.Font, FontStyle.Bold) };
+            var verMenu = new ToolStripMenuItem("Ver películas") { Font = new Font(menu.Font, FontStyle.Bold) };
+            verMenu.Click += delegate { VerPeliculas(); };
+            var abrirWeb = new ToolStripMenuItem("Abrir en el navegador");
             abrirWeb.Click += delegate { AbrirUrl(nucleo.UrlLocal); };
             var verVentana = new ToolStripMenuItem("Mostrar ventana");
             verVentana.Click += delegate { MostrarVentana(); };
             var salir = new ToolStripMenuItem("Salir");
             salir.Click += delegate { Salir(); };
+            menu.Items.Add(verMenu);
             menu.Items.Add(abrirWeb);
             menu.Items.Add(verVentana);
             menu.Items.Add(new ToolStripSeparator());
@@ -289,6 +360,7 @@ namespace MiCine
             bandeja.BalloonTipClicked += delegate { MostrarVentana(); };
 
             // ── acciones ──
+            verPeliculas.Click += delegate { VerPeliculas(); };
             abrirLocal.Click += delegate { AbrirUrl(nucleo.UrlLocal); };
             copiarLocal.Click += delegate { Copiar(nucleo.UrlLocal, copiarLocal); };
             abrirRed.Click += delegate { if (nucleo.UrlRed != null) AbrirUrl(nucleo.UrlRed); };
@@ -300,6 +372,10 @@ namespace MiCine
             guardarTmdb.Click += delegate { GuardarTmdb(); };
             claveTmdb.KeyDown += delegate (object o, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; GuardarTmdb(); } };
             reidentificar.Click += delegate { var sv = nucleo.Servidor; if (sv != null) { sv.Identificacion.Reintentar(); PintarTmdb(); } };
+            guardarOs.Click += delegate { GuardarOs(); };
+            foreach (var campoOs in new[] { claveOs, usuarioOs, contrasenaOs })
+                campoOs.KeyDown += delegate (object o, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; GuardarOs(); } };
+            contrasenaOs.Enter += delegate { if (contrasenaOs.Text == CONTRASENA_GUARDADA) contrasenaOs.SelectAll(); };
             crearAdmin.Click += delegate { Administrador(false); };
             recuperar.Click += delegate { Administrador(true); };
             gestionar.Click += delegate { AbrirUrl(nucleo.UrlLocal + "/#/usuarios"); };
@@ -337,7 +413,7 @@ namespace MiCine
             if (permitirVisible && !Programa.SinNavegador && nucleo.EnMarcha && nucleo.Config != null && nucleo.Config.AbrirNavegador)
             {
                 var abrir = new System.Windows.Forms.Timer { Interval = 1000 };
-                abrir.Tick += delegate { abrir.Stop(); abrir.Dispose(); AbrirUrl(nucleo.UrlLocal); };
+                abrir.Tick += delegate { abrir.Stop(); abrir.Dispose(); VerPeliculas(); };
                 abrir.Start();
             }
         }
@@ -457,7 +533,7 @@ namespace MiCine
             bandeja.Text = enMarcha ? "MiCine · en marcha" : "MiCine · detenido";
 
             urlLocal.Text = nucleo.Puerto > 0 ? nucleo.UrlLocal : "";
-            abrirLocal.Enabled = copiarLocal.Enabled = enMarcha;
+            abrirLocal.Enabled = copiarLocal.Enabled = verPeliculas.Enabled = enMarcha;
             string red = enMarcha ? nucleo.UrlRed : null;
             if (red != null)
             {
@@ -494,6 +570,7 @@ namespace MiCine
             else if (peliculas == 0) cuantas.Text = "Todavía no hay películas: cópialas en esta carpeta.";
             else cuantas.Text = (peliculas == 1 ? "1 vídeo" : peliculas.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("es-ES")) + " vídeos") + TextoCaratulas();
             PintarTmdb();
+            PintarOs();
 
             var almacen = nucleo.Almacen;
             if (almacen == null)
@@ -565,6 +642,13 @@ namespace MiCine
         }
 
         // ── acciones ─────────────────────────────────────────────────────
+
+        void VerPeliculas()
+        {
+            if (!nucleo.EnMarcha) { MostrarVentana(); return; }
+            try { Reproductor.Abrir(nucleo.UrlLocal); }
+            catch (Exception e) { MessageBox.Show("No se pudo abrir el reproductor: " + e.Message, "MiCine", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        }
 
         static void AbrirUrl(string url)
         {
@@ -764,6 +848,94 @@ namespace MiCine
                     (id.EnMiCine > 0 ? " · " + id.EnMiCine.ToString("N0", es) + " sin identificar (en «MiCine»)" : "");
                 tmdbTexto.ForeColor = id.EnMiCine > 0 ? Tema.Tenue : Tema.Exito;
             }
+        }
+
+        /// <summary>Campo de texto que se puede escribir (claves, usuario, contraseña).</summary>
+        static TextBox CampoEditable(bool secreto)
+        {
+            return new TextBox
+            {
+                BorderStyle = BorderStyle.FixedSingle, BackColor = Tema.Fondo, ForeColor = Tema.Texto, Font = Tema.Letra(10f),
+                UseSystemPasswordChar = secreto, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 4, 8, 4),
+            };
+        }
+
+        static string TextoDe(Objeto o, string clave)
+        {
+            string s = o != null ? o[clave] as string : null;
+            return s == null ? "" : s.Trim();
+        }
+
+        bool osRellenado;
+
+        void GuardarOs()
+        {
+            if (nucleo.Config == null) return;
+            var anterior = nucleo.Config.OpenSubtitles;
+            string usuario = usuarioOs.Text.Trim();
+            // La contraseña guardada no se vuelve a mostrar: si no se toca (ni el usuario), se conserva.
+            string contrasena;
+            if (contrasenaOs.Text == CONTRASENA_GUARDADA && usuario == TextoDe(anterior, "usuario")) contrasena = anterior["contrasena"] as string ?? "";
+            else if (contrasenaOs.Text == "" || contrasenaOs.Text == CONTRASENA_GUARDADA) contrasena = "";
+            else
+            {
+                try { contrasena = OpenSubtitles.Proteger(contrasenaOs.Text); }
+                catch (Exception e)
+                {
+                    MessageBox.Show(this, "No se pudo cifrar la contraseña: " + e.Message, "MiCine", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
+            var conf = new Objeto
+            {
+                { "clave", claveOs.Text.Trim() }, { "usuario", usuario }, { "contrasena", contrasena },
+                { "que", ModosOs[Math.Max(0, queOs.SelectedIndex)] },
+            };
+            try { Configuracion.Guardar(nucleo.RutaConfig, "opensubtitles", conf); }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, "No se pudo guardar en config.json: " + e.Message, "MiCine", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            nucleo.Config.Valores["opensubtitles"] = conf;
+            contrasenaOs.Text = contrasena != "" ? CONTRASENA_GUARDADA : "";
+            var sv = nucleo.Servidor;
+            if (sv != null) sv.Subtitulos.Configurar(conf);
+            string modo = (string)conf["que"];
+            Registro.Anotar((string)conf["clave"] == "" ? "OpenSubtitles desactivado (sin clave)" :
+                modo == SubtitulosAuto.NADA ? "OpenSubtitles: no se bajan subtítulos" :
+                "OpenSubtitles guardado: se buscan los subtítulos en español que falten" + (modo == SubtitulosAuto.ANIME ? " en el anime" : ""));
+            PintarOs();
+        }
+
+        void PintarOs()
+        {
+            var sv = nucleo.Servidor;
+            guardarOs.Enabled = nucleo.Config != null;
+            if (!osRellenado && nucleo.Config != null)
+            {
+                // Lo guardado, una vez al abrir (luego manda lo que se escriba).
+                osRellenado = true;
+                var conf = nucleo.Config.OpenSubtitles;
+                claveOs.Text = TextoDe(conf, "clave");
+                usuarioOs.Text = TextoDe(conf, "usuario");
+                contrasenaOs.Text = TextoDe(conf, "contrasena") != "" ? CONTRASENA_GUARDADA : "";
+                int i = Array.IndexOf(ModosOs, TextoDe(conf, "que"));
+                queOs.SelectedIndex = i < 0 ? 0 : i;
+            }
+            if (sv == null) { osTexto.Text = "MiCine no está en marcha."; osTexto.ForeColor = Tema.Tenue; return; }
+            var s = sv.Subtitulos;
+            var es = System.Globalization.CultureInfo.GetCultureInfo("es-ES");
+            if (!s.ConClave) { osTexto.Text = "Sin clave: no se bajan subtítulos."; osTexto.ForeColor = Tema.Tenue; return; }
+            if (s.Que == SubtitulosAuto.NADA) { osTexto.Text = "No se bajan subtítulos."; osTexto.ForeColor = Tema.Tenue; return; }
+            var partes = new List<string>();
+            if (s.Estado != null) partes.Add(s.Estado);
+            else if (s.Pendientes > 0) partes.Add("Por mirar: " + s.Pendientes.ToString("N0", es));
+            else partes.Add("Al día");
+            partes.Add("bajados hoy: " + s.BajadosHoy.ToString("N0", es) + (s.Quedan >= 0 ? " (quedan " + s.Quedan.ToString("N0", es) + ")" : ""));
+            if (!s.ConCuenta) partes.Add("sin cuenta: 5 al día");
+            osTexto.Text = string.Join(" · ", partes);
+            osTexto.ForeColor = s.EstadoEsError ? Tema.Aviso : Tema.Tenue;
         }
 
         void GuardarOtras(List<string> textos)

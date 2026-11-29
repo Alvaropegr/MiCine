@@ -261,8 +261,57 @@ function rangoCalidad(v) {
   return v.version ? CALIDADES[v.version] || 0 : 2;
 }
 
+/** De mejor a peor: primero lo que ya se puede ver (no a medio descargar), luego la calidad y el tamaño. */
+function ordenarVersiones(versiones) {
+  return [...versiones].sort((a, b) => (a.descargando != null) - (b.descargando != null) ||
+    rangoCalidad(b) - rangoCalidad(a) || (b.tamano || 0) - (a.tamano || 0));
+}
+
 function mejorVersion(versiones) {
-  return [...versiones].sort((a, b) => rangoCalidad(b) - rangoCalidad(a) || (b.tamano || 0) - (a.tamano || 0))[0];
+  return ordenarVersiones(versiones)[0];
+}
+
+/** «Descargando 35 %» si el vídeo aún se está bajando (no se puede ver hasta que termine). */
+function textoDescarga(v) {
+  return v && v.descargando != null ? `Descargando ${v.descargando} %` : null;
+}
+
+/** «4K · MKV · 42,3 GB»: para distinguir los archivos de una misma película. */
+function nombreVersion(v) {
+  return [v.version, extension(v.ruta).toUpperCase(), formatoTamano(v.tamano)].filter(Boolean).join(" · ");
+}
+
+/** Película con varios archivos (otra calidad, otra copia…): pregunta cuál poner. Lo que aún se está
+    descargando sale, pero no se puede elegir. */
+function elegirArchivo(o) {
+  const lista = h("div", { class: "resultados-tmdb" }, ordenarVersiones(o.videos).map((v) => {
+    const pr = v.progreso, pct = fraccion(pr) * 100;
+    const estadoV = textoDescarga(v) || (pct >= 95 ? "✓ Vista" : pct > 0 ? `Vas por ${formatoTiempo(pr.t)}` : null);
+    return h("button", {
+      class: "opcion-version", type: "button", disabled: v.descargando != null,
+      onclick: () => { dialogo.close(); location.hash = `#/ver/${encodeURIComponent(v.ruta)}`; },
+    },
+    h("strong", {}, nombreVersion(v)),
+    estadoV && h("span", { class: v.descargando != null ? "descargando" : "tenue" }, estadoV),
+    h("span", { class: "tenue ruta-version" }, v.ruta));
+  }));
+  const dialogo = h("dialog", { class: "dialogo ancho" },
+    h("h2", {}, "¿Qué archivo quieres ver?"),
+    h("p", { class: "tenue" }, `«${o.titulo}» está en ${o.videos.length} archivos.`),
+    lista,
+    h("div", { class: "acciones-dialogo" }, h("button", { class: "boton secundario", onclick: () => dialogo.close() }, "Cancelar")));
+  dialogo.addEventListener("close", () => dialogo.remove());
+  document.body.append(dialogo);
+  dialogo.showModal();
+}
+
+/** Al pulsar en una película con varios archivos no se va directamente: se pregunta cuál. */
+function alAbrirObra(o, ep) {
+  return (e) => {
+    if (ep || o.esSerie || o.videos.length < 2 || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    elegirArchivo(o);
+  };
 }
 
 function modeloCatalogo() {
@@ -372,12 +421,14 @@ function tarjetaObra(o, opciones = {}) {
     ? (ep ? `${codigoEpisodio(ep)} · ${ep.nombre || "Seguir"}` : `${o.temporadas.length} temporada${o.temporadas.length === 1 ? "" : "s"} · ${o.episodios.length} episodio${o.episodios.length === 1 ? "" : "s"}`)
     : [o.anio, o.videos.length > 1 ? `${o.videos.length} versiones` : o.mejor.version, formatoTamano(o.mejor.tamano)].filter(Boolean).join(" · ");
   const titulo = o.titulo + (o.anio && o.esSerie ? ` (${o.anio})` : "");
+  const descarga = !o.esSerie ? textoDescarga(o.mejor) : ep ? textoDescarga(ep.mejor) : null;
   return h("div", { class: "tarjeta" },
-    h("a", { class: "tarjeta-enlace", href: destino, title: titulo },
+    h("a", { class: "tarjeta-enlace", href: destino, title: titulo, onclick: alAbrirObra(o, ep) },
       h("div", { class: "portada" },
         portadaDe(o.titulo, o.poster),
         h("div", { class: "reproducir", "aria-hidden": "true" }, o.esSerie && !ep ? "☰" : "▶"),
         o.esSerie && h("span", { class: "chapa serie" }, "Serie"),
+        descarga && h("span", { class: "chapa descargando" }, descarga),
         pct >= 95 && !o.esSerie && h("span", { class: "chapa vista" }, "✓ Vista"),
         pct > 0 && pct < 95 && h("div", { class: "barra-progreso" }, h("div", { style: { width: `${pct}%` } }))),
       h("div", { class: "tarjeta-info" },
@@ -436,7 +487,7 @@ function destacado(modelo, seguir) {
       h("p", { class: "tenue" }, [o.anio, o.esSerie ? `${o.temporadas.length} temporada${o.temporadas.length === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ")),
       o.sinopsis && h("p", { class: "sinopsis" }, o.sinopsis),
       h("div", { class: "botones-destacado" },
-        reproducir && h("a", { class: "boton", href: `#/ver/${encodeURIComponent(reproducir.ruta)}` }, textoBoton),
+        reproducir && h("a", { class: "boton", href: `#/ver/${encodeURIComponent(reproducir.ruta)}`, onclick: alAbrirObra(o, ep) }, textoBoton),
         o.esSerie && h("a", { class: "boton secundario", href: hrefDe(o) }, "Episodios"))));
 }
 
@@ -557,7 +608,7 @@ async function vistaObra(id) {
           pct > 0 && h("div", { class: "barra-progreso" }, h("div", { style: { width: `${Math.min(pct, 100)}%` } }))),
         h("div", { class: "episodio-texto" },
           h("div", { class: "episodio-titulo" }, nombreEpisodio(e)),
-          h("div", { class: "tenue" }, [pct >= 95 ? "✓ Visto" : pct > 0 ? `Vas por ${formatoTiempo(pr.t)}` : null, e.mejor.version, formatoTamano(e.mejor.tamano)].filter(Boolean).join(" · ")))),
+          h("div", { class: "tenue" }, [textoDescarga(e.mejor), pct >= 95 ? "✓ Visto" : pct > 0 ? `Vas por ${formatoTiempo(pr.t)}` : null, e.mejor.version, formatoTamano(e.mejor.tamano)].filter(Boolean).join(" · ")))),
       otras.length > 0 && h("div", { class: "versiones" }, "Versiones: ",
         otras.map((v) => h("a", { class: "chip", href: `#/ver/${encodeURIComponent(v.ruta)}`, title: v.ruta }, v.version || extension(v.ruta).toUpperCase()))));
   }
@@ -742,6 +793,12 @@ async function vistaReproductor(ruta) {
   const episodio = obra && obra.esSerie ? obra.episodios.find((e) => e.versiones.includes(p)) : null;
   const siguiente = episodio ? obra.episodios[episodio.indice + 1] || null : null;
   const versiones = episodio ? episodio.versiones : obra && !obra.esSerie ? obra.videos : [p];
+  if (p.descargando != null) {
+    aviso(`«${p.titulo}» aún se está descargando (${p.descargando} %). Podrás verla cuando termine.`, "error");
+    if (history.length > 1) history.back();
+    else location.hash = obra && obra.esSerie ? hrefDe(obra) : "#/";
+    return;
+  }
 
   let info = null;          // pistas del archivo, si MiCine puede convertir
   let modo = "directo";     // directo, audio (se convierte el sonido) o video (se convierte todo)
@@ -806,7 +863,8 @@ async function vistaReproductor(ruta) {
         versiones.length > 1 && h("select", {
           class: "selector-version", "aria-label": "Versión", title: "Versión",
           onchange: (e) => { location.hash = `#/ver/${encodeURIComponent(e.target.value)}`; },
-        }, versiones.map((v) => h("option", { value: v.ruta, selected: v === p }, `${v.version || extension(v.ruta).toUpperCase()} · ${formatoTamano(v.tamano)}`))),
+        }, ordenarVersiones(versiones).map((v) => h("option", { value: v.ruta, selected: v === p, disabled: v.descargando != null },
+          [nombreVersion(v), textoDescarga(v)].filter(Boolean).join(" · ")))),
         siguiente && h("a", { class: "boton secundario pequeno", href: `#/ver/${encodeURIComponent(siguiente.mejor.ruta)}`, title: nombreEpisodio(siguiente) }, `Siguiente: ${codigoEpisodio(siguiente)} ⏭`),
         h("button", { class: "boton secundario pequeno", onclick: copiarEnlace, title: "Para verla con VLC u otro reproductor" }, "Abrir en VLC"),
         h("a", { class: "boton secundario pequeno", href: `${p.url}&descargar=1` }, "Descargar")),
@@ -1362,7 +1420,7 @@ async function panelMantenimiento() {
 
 // ---------- mi cuenta ----------
 
-function vistaCuenta() {
+function vistaCuenta(vincular) {
   ++generacion;
   const actual = h("input", { type: "password", required: true, autocomplete: "current-password" });
   const nueva = h("input", { type: "password", required: true, minlength: "6", autocomplete: "new-password" });
@@ -1386,11 +1444,38 @@ function vistaCuenta() {
   campo("Contraseña actual", actual), campo("Nueva contraseña", nueva), campo("Repite la nueva", repetir), error,
   h("button", { class: "boton", type: "submit" }, "Cambiar contraseña"));
 
+  // Vincular una tele: la tele (las Samsung antiguas no tienen teclado) enseña un código de 6 cifras.
+  const codigo = h("input", {
+    type: "text", required: true, inputmode: "numeric", autocomplete: "off", pattern: "[0-9 ]{6,7}", maxlength: "7",
+    placeholder: "123 456", class: "codigo-tele",
+  });
+  const errorTele = h("p", { class: "error-form", role: "alert" });
+  const formularioTele = h("form", {
+    class: "panel estrecho",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      errorTele.textContent = "";
+      try {
+        await api("/api/vincular", { codigo: codigo.value.replace(/\s/g, "") });
+        aviso("Listo: la tele ya ha entrado con tu usuario");
+        formularioTele.reset();
+      } catch (err) {
+        errorTele.textContent = err.message;
+      }
+    },
+  },
+  h("p", { class: "tenue" }, "En la app de la tele sale un código de 6 cifras. Escríbelo aquí y la tele entrará con tu usuario, sin teclear la contraseña."),
+  campo("Código de la tele", codigo), errorTele,
+  h("button", { class: "boton", type: "submit" }, "Vincular"));
+
   pintar(marco("cuenta",
     h("h1", {}, "Mi cuenta"),
     h("p", { class: "tenue" }, "Has entrado como ", h("strong", {}, estado.usuario.nombre), estado.usuario.rol === "admin" ? " (administrador)." : "."),
+    h("h2", { id: "vincular" }, "Vincular una tele"),
+    formularioTele,
     h("h2", {}, "Cambiar contraseña"),
     formulario));
+  if (vincular) codigo.focus();
 }
 
 // ---------- apps ----------
@@ -1451,8 +1536,13 @@ async function vistaApps() {
       h("h2", {}, "Tele Samsung"),
       h("p", {}, h("strong", {}, "De 2015 en adelante (Tizen): "), "la app se instala una vez desde el ordenador, con Tizen Studio. ",
         h("a", { href: `${GITHUB}/blob/main/LEEME.md#tele-samsung-tizen`, target: "_blank", rel: "noopener" }, "Instrucciones")),
-      h("p", {}, h("strong", {}, "De 2014 o antes: "), "no hace falta instalar nada. En la tele, abre ", h("em", {}, "Fuente"), " (o ", h("em", {}, "Multimedia → Vídeos"),
-        ") y elige «MiCine». La primera vez, dale permiso en la ventana de MiCine del ordenador.")),
+      h("p", {}, h("strong", {}, "De 2011 a 2014: "), "con su modo desarrollador. En la tele: ", h("em", {}, "Smart Hub → cuenta Samsung → Iniciar sesión"),
+        " con el usuario ", h("strong", {}, "develop"), " (sin contraseña); luego, en Smart Hub, deja pulsado OK sobre una app → ", h("em", {}, "IP Setting"),
+        " → escribe ", h("strong", {}, estado.info && estado.info.red ? estado.info.red.replace(/^https?:\/\//, "").replace(/:\d+$/, "") : "la IP de este ordenador"),
+        " → otra vez OK pulsado → ", h("em", {}, "Start User App Sync"), ". Al abrir MiCine en la tele sale un código: escríbelo en ",
+        h("a", { href: "#/vincular" }, "Mi cuenta → Vincular una tele"), "."),
+      h("p", { class: "tenue" }, "Sin instalar nada, también se ve en ", h("em", {}, "Fuente"), " (o ", h("em", {}, "Multimedia → Vídeos"),
+        ") → «MiCine». La primera vez, dale permiso en la ventana de MiCine del ordenador.")),
 
     h("p", { class: "tenue" }, "Todas las versiones y el código de MiCine: ", h("a", { href: GITHUB, target: "_blank", rel: "noopener" }, GITHUB.replace("https://", "")))));
 }
@@ -1477,6 +1567,7 @@ async function enrutar() {
     if (vista === "obra") return await vistaObra(decodeURIComponent(resto.join("/")));
     if (vista === "usuarios" && esAdmin()) return await vistaUsuarios();
     if (vista === "cuenta") return vistaCuenta();
+    if (vista === "vincular") return vistaCuenta(true);
     if (vista === "apps") return await vistaApps();
     return await vistaInicio();
   } catch (e) {

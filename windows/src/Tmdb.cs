@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 
@@ -102,6 +103,144 @@ namespace MiCine
                 r = Resultados(Pedir(ruta, "query", titulo, "include_adult", "false", serie ? "first_air_date_year" : "year", anio.Value.ToString(Py.Inv)));
             if (r == null || r.Count == 0) r = Resultados(Pedir(ruta, "query", titulo, "include_adult", "false"));
             return r;
+        }
+
+        // ── cuál de los resultados es de verdad la película (lo mismo que servidor.py) ──
+        // TMDB no siempre pone primero la que es: «madagascar 1» daba «Los Pingüinos de Madagascar», «shrek 4» un
+        // corto y «gru» la de los Minions. Se puntúa cada resultado por el parecido del título, el número de la
+        // saga, el año y lo conocida que es, y si hace falta se mira el orden de la colección.
+
+        /// <summary>Las búsquedas apuntadas con un criterio anterior se repiten.</summary>
+        public const int CRITERIO = 2;
+        static readonly double[] RangoTmdb = { 0.25, 0.15, 0.1, 0.05, 0.05 };
+
+        public sealed class Posible { public Objeto R; public HashSet<int> Suyos; public double Puntos; public int Orden; }
+
+        static long IdDe(Objeto r)
+        {
+            object v = r["id"];
+            long n = v is long ? (long)v : v is int ? (int)v : 0;
+            return n > 0 ? n : 0;
+        }
+
+        static int? AnioDe(object fecha)
+        {
+            string f = fecha as string;
+            if (f == null || f.Length < 4 || !f.Substring(0, 4).All(c => c >= '0' && c <= '9')) return null;
+            int a = int.Parse(f.Substring(0, 4), Py.Inv);
+            return a > 0 ? (int?)a : null;
+        }
+
+        /// <summary>
+        /// listas: (peso, resultados), la búsqueda principal con peso 1 y las de apoyo con menos.
+        /// Devuelve los resultados que pueden ser, del mejor al peor, con los números de saga de su título.
+        /// </summary>
+        public static List<Posible> Elegir(List<KeyValuePair<double, List<Objeto>>> listas, string titulo, int? anio, string pista)
+        {
+            Nombres.Piezas buscado = Nombres.Trocear(titulo);
+            var objetivos = new List<List<string>> { buscado.Base };
+            if (pista != null) objetivos.Add(Nombres.Trocear(pista).Base);
+            var rangos = new Dictionary<long, double>();
+            var vistos = new Dictionary<long, Objeto>();
+            var orden = new List<long>();
+            foreach (var lista in listas)
+                for (int i = 0; i < lista.Value.Count && i < 20; i++)
+                {
+                    Objeto r = lista.Value[i];
+                    long id = IdDe(r);
+                    if (id == 0) continue;
+                    if (!vistos.ContainsKey(id)) { vistos[id] = r; orden.Add(id); }
+                    double rango = lista.Key * (i < RangoTmdb.Length ? RangoTmdb[i] : 0.0), antes;
+                    rangos[id] = rangos.TryGetValue(id, out antes) ? Math.Max(antes, rango) : rango;
+                }
+            var puntuados = new List<Posible>();
+            foreach (long id in orden)
+            {
+                Objeto r = vistos[id];
+                double semejanza = 0;
+                var suyos = new HashSet<int>();
+                foreach (string clave in new[] { "title", "name", "original_title", "original_name" })
+                {
+                    string nombre = r.Obtener(clave, null) as string;
+                    if (nombre == null) continue;
+                    Nombres.Piezas pz = Nombres.Trocear(nombre);
+                    suyos.UnionWith(pz.Numeros);
+                    foreach (var o in objetivos) semejanza = Math.Max(semejanza, Nombres.Parecido(o, pz.Base));
+                }
+                int? ra = AnioDe(r.Contiene("release_date") ? r["release_date"] : r.Obtener("first_air_date", null));
+                if (anio != null && ra != null && Math.Abs(ra.Value - anio.Value) >= 2 && semejanza < 0.8) continue; // otro año y otro título: no es
+                object votos = r.Obtener("vote_count", null);
+                double v = votos is bool ? 0 : Py.EsNumero(votos) ? Py.ANumero(votos) : 0;
+                double puntos = semejanza + rangos[id] + 0.05 * Math.Log10(1 + (v > 0 ? v : 0));
+                var nuevos = suyos.Where(n => !buscado.Numeros.Contains(n)).ToList();
+                if (buscado.Final != null && buscado.Final.Value >= 2)
+                {
+                    if (suyos.Contains(buscado.Final.Value)) puntos += 0.6;
+                    else if (nuevos.Count > 0) puntos -= 0.6;
+                }
+                else if (nuevos.Any(n => n >= 2)) puntos -= 0.5; // buscaba la primera y esta es una continuación
+                if (anio != null && ra != null)
+                {
+                    int d = Math.Abs(ra.Value - anio.Value);
+                    puntos += d == 0 ? 0.4 : d == 1 ? 0.2 : -0.4;
+                }
+                puntuados.Add(new Posible { R = r, Suyos = suyos, Puntos = puntos, Orden = puntuados.Count });
+            }
+            return puntuados.OrderByDescending(x => x.Puntos).ThenBy(x => x.Orden).ToList();
+        }
+
+        /// <summary>
+        /// La obra que de verdad es («movie:123», «tv:456» o null). Además del título tal cual se busca sin el
+        /// número de saga («madagascar 1» → «madagascar») y con el título de la carpeta, si dice más.
+        /// </summary>
+        public string Identificar(bool serie, string titulo, int? anio, string pista)
+        {
+            var listas = new List<KeyValuePair<double, List<Objeto>>> { new KeyValuePair<double, List<Objeto>>(1.0, Buscar(serie, titulo, anio)) };
+            Nombres.Piezas pz = Nombres.Trocear(titulo);
+            if (pz.Final != null && pz.Base.Count > 0) listas.Add(new KeyValuePair<double, List<Objeto>>(0.5, Buscar(serie, string.Join(" ", pz.Base), anio)));
+            if (pista != null) listas.Add(new KeyValuePair<double, List<Objeto>>(0.5, Buscar(serie, pista, anio)));
+            List<Posible> posibles = Elegir(listas, titulo, anio, pista);
+            if (posibles.Count == 0) return null;
+            Objeto elegido = posibles[0].R;
+            if (!serie && pz.Final != null && pz.Final.Value >= 2 && !posibles[0].Suyos.Contains(pz.Final.Value))
+            {
+                // «shrek 4» es «Shrek, felices para siempre»: sin el 4 en el título, la cuarta de su colección
+                // (la de alguno de los primeros resultados: el primero puede ser un corto suelto, como «Shrek 4-D»)
+                for (int i = 0; i < posibles.Count && i < 3; i++)
+                {
+                    Objeto parte = DeColeccion(posibles[i].R, pz.Final.Value);
+                    if (parte != null) { elegido = parte; break; }
+                }
+            }
+            return (serie ? "tv:" : "movie:") + IdDe(elegido).ToString(Py.Inv);
+        }
+
+        /// <summary>La película número «numero» (por fecha de estreno) de la colección a la que pertenece r.</summary>
+        Objeto DeColeccion(Objeto r, int numero)
+        {
+            List<object> partes;
+            try
+            {
+                var coleccion = Pedir("/movie/" + IdDe(r).ToString(Py.Inv)).Obtener("belongs_to_collection", null) as Objeto;
+                object idColeccion = coleccion != null ? coleccion["id"] : null;
+                if (!(idColeccion is long)) return null;
+                partes = Pedir("/collection/" + ((long)idColeccion).ToString(Py.Inv)).Obtener("parts", null) as List<object>;
+            }
+            catch (ErrorTmdb e)
+            {
+                if (e.Codigo == 404) return null;
+                throw;
+            }
+            var lista = new List<Objeto>();
+            if (partes != null)
+                foreach (object x in partes)
+                {
+                    var o = x as Objeto;
+                    string fecha = o != null ? o.Obtener("release_date", null) as string : null;
+                    if (o != null && IdDe(o) > 0 && fecha != null && fecha.Length >= 4) lista.Add(o);
+                }
+            lista = lista.OrderBy(o => (string)o["release_date"], StringComparer.Ordinal).ToList();
+            return lista.Count >= numero ? lista[numero - 1] : null;
         }
 
         static List<Objeto> Resultados(Objeto o)

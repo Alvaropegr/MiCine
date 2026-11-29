@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Un ajuste de los subtítulos: «Tamaño ‹ Normal ›». Con el mando, ◀ ▶ (u OK) lo cambian; con el dedo, tocarlo
+     pasa a la opción siguiente y las flechas van hacia atrás o hacia delante. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/ajuste"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?attr/selectableItemBackground"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center"
+    android:minHeight="48dp"
+    android:orientation="horizontal"
+    android:paddingStart="14dp"
+    android:paddingEnd="4dp">
+
+    <TextView
+        android:id="@+id/ajusteNombre"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:textColor="@color/texto"
+        android:textSize="15sp" />
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <!-- Las flechas se tocan con el dedo; el mando no se para en ellas. -->
+        <TextView
+            android:id="@+id/ajusteAnterior"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:clickable="true"
+            android:contentDescription="Opción anterior"
+            android:focusable="false"
+            android:paddingStart="10dp"
+            android:paddingEnd="6dp"
+            android:text="‹"
+            android:textColor="@color/tenue"
+            android:textSize="22sp" />
+
+        <TextView
+            android:id="@+id/ajusteValor"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:minWidth="96dp"
+            android:textColor="@color/texto"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/ajusteSiguiente"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:clickable="true"
+            android:contentDescription="Opción siguiente"
+            android:focusable="false"
+            android:paddingStart="6dp"
+            android:paddingEnd="10dp"
+            android:text="›"
+            android:textColor="@color/tenue"
+            android:textSize="22sp" />
+    </LinearLayout>
+</LinearLayout>

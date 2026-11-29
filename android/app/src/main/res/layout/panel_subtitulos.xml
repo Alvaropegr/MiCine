@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ajustes: cómo se ven los subtítulos, con una muestra que cambia al momento. En pantallas anchas la muestra
+     va a la derecha de las opciones (lo cambia PanelSubtitulos). -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:scrollbars="none">
+
+    <LinearLayout
+        android:id="@+id/raizPanel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="4dp">
+
+        <LinearLayout
+            android:id="@+id/columnaAjustes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/ayuda"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/tenue"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="4dp"
+                android:letterSpacing="0.1"
+                android:text="SUBTÍTULOS"
+                android:textColor="@color/tenue"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <!-- Tamaño, Color, Fondo y Letra (las añade PanelSubtitulos). -->
+            <LinearLayout
+                android:id="@+id/ajustes"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/restablecer"
+                style="@style/Widget.MiCine.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Dejarlos como venían" />
+        </LinearLayout>
+
+        <!-- Los subtítulos de muestra, abajo como en la película. -->
+        <LinearLayout
+            android:id="@+id/escena"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/fondo_escena"
+            android:gravity="bottom|center_horizontal"
+            android:minHeight="140dp"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:id="@+id/muestra1"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="2dp"
+                android:text="Así se verán los subtítulos" />
+
+            <TextView
+                android:id="@+id/muestra2"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="2dp"
+                android:text="mientras ves una película o una serie." />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

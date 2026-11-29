@@ -20,8 +20,8 @@ android {
         // 22 = Android 5.1: así funciona también en los Fire TV más antiguos (Fire OS 5 y 6).
         minSdk = 22
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 6
+        versionName = "1.4.1"
         androidResources.localeFilters += listOf("es")
     }
 

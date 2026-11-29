@@ -46,7 +46,8 @@ function Tarjeta(peli, d) {
         : !d.poster ? MC.h('div', { class: 'tarjeta-sin-imagen' }, MC.icono('play')) : null,
       this.img,
       d.vista ? MC.h('div', { class: 'tarjeta-vista' }, MC.icono('marca')) : null,
-      d.etiqueta ? MC.h('div', { class: 'tarjeta-etiqueta' }, d.etiqueta) : null,
+      d.descarga ? MC.h('div', { class: 'tarjeta-etiqueta descargando' }, d.descarga)
+        : d.etiqueta ? MC.h('div', { class: 'tarjeta-etiqueta' }, d.etiqueta) : null,
       d.pct !== null && d.pct !== undefined ? MC.h('div', { class: 'tarjeta-barra' },
         MC.h('div', { style: 'width:' + d.pct + '%' })) : null),
     todo ? null : MC.h('div', { class: 'tarjeta-pie' }, d.titulo));
@@ -238,6 +239,10 @@ function PantallaInicio() {
   this.letras = null;     // letra → {fila, pos} de su primer título en la rejilla (null = sin abecedario)
   this.enAbc = false;     // el foco está en el abecedario
   this.abcI = 0;          // letra enfocada (posición en LETRAS)
+  this.enSecciones = false; // el foco está en la columna de secciones (a la izquierda del abecedario)
+  this.secI = 0;          // sección enfocada de esa columna
+  this.vuelta = null;     // {fila, pos} donde estaba el foco al ir al lateral (VOLVER regresa ahí)
+  this.lateral = [];      // la columna de secciones: Buscar, Inicio, Películas, Series…
 
   this.fondo = MC.h('img', { class: 'fondo-difuso', alt: '' });
   this.arte = MC.h('img', { class: 'heroe-arte', alt: '' });
@@ -248,12 +253,15 @@ function PantallaInicio() {
   this.pista = MC.h('div', { class: 'filas-pista' });
   this.menuSecciones = MC.h('div', { class: 'menu-secciones' });
   this.menuAcciones = MC.h('div', { class: 'menu-items' });
-  this.construirMenu();
 
-  // Abecedario a la izquierda, en las pestañas: lleva a la primera película o serie de cada letra.
+  // A la izquierda, siempre a la vista: la columna de secciones (Inicio, Películas, Series…) y, a su
+  // derecha, el abecedario, que lleva a la primera película o serie de cada letra. ◀ va a la columna
+  // de al lado: desde la primera tarjeta, al abecedario (o a las secciones si la fila no es de la A a la Z).
+  this.seccionesEl = MC.h('div', { class: 'lat-secciones' });
   this.abc = MC.h('div', { class: 'abecedario' });
   this.abcLetras = [];
   var yo = this;
+  this.construirMenu();
   for (var i = 0; i < LETRAS.length; i++) {
     this.abcLetras.push(MC.h('div', { class: 'abc-letra' }, LETRAS[i]));
     this.abc.appendChild(this.abcLetras[i]);
@@ -274,7 +282,18 @@ function PantallaInicio() {
     this.arte,
     MC.h('div', { class: 'heroe' }, this.heroeTitulo, this.heroeMeta, this.heroeInfo, this.heroeBarra),
     MC.h('div', { class: 'filas' }, this.pista),
+    MC.h('div', { class: 'lat-tapa' }),
+    this.seccionesEl,
     this.abc);
+}
+
+/** Icono de cada sección en la columna de la izquierda. */
+function iconoSeccion(id) {
+  if (id === null) return 'casa';
+  if (id === 'series') return 'tele';
+  if (id === 'anime') return 'estrella';
+  if (id === 'peliculas') return 'peli';
+  return 'carpeta';
 }
 
 /** Menú de arriba. Con secciones: pestañas a la izquierda y Buscar, Actualizar y Cerrar sesión
@@ -298,9 +317,11 @@ PantallaInicio.prototype.construirMenu = function () {
   }
   var acciones = [
     ['lupa', 'Buscar', function () { yo.buscar(); }],
+    ['ajustes', 'Ajustes', function () { yo.ajustes(); }],
     ['recargar', 'Actualizar', function () { yo.cargar(); }],
     ['salir', 'Cerrar sesión (' + usuario + ')', function () { MC.cerrarSesion(); }]
   ];
+  if (MC.sinTeclado) acciones.shift(); // teles sin teclado en pantalla: para buscar está el abecedario
   for (i = 0; i < acciones.length; i++) {
     var a = acciones[i];
     var el = nuevo
@@ -321,6 +342,99 @@ PantallaInicio.prototype.construirMenu = function () {
     })(i);
   }
   if (this.menuI >= this.menu.length) this.menuI = 0;
+  this.construirLateral();
+};
+
+/** La columna de secciones: lo mismo que las pestañas de arriba, pero a mano desde cualquier fila. */
+PantallaInicio.prototype.construirLateral = function () {
+  var yo = this, i;
+  this.lateral = [];
+  MC.vaciar(this.seccionesEl);
+  if (!this.catalogo) return;
+  if (!MC.sinTeclado) this.lateral.push({ icono: 'lupa', titulo: 'Buscar', accion: function () { yo.buscar(); } });
+  var pestanas = [{ id: null, titulo: 'Inicio' }].concat(this.catalogo.secciones);
+  for (i = 0; i < pestanas.length; i++) {
+    var id = pestanas[i].id;
+    this.lateral.push({
+      icono: iconoSeccion(id),
+      titulo: pestanas[i].titulo,
+      seccion: id,
+      pestana: true,
+      accion: (function (sid) { return function () { yo.irSeccion(sid); }; })(id)
+    });
+  }
+  this.lateral.push({ icono: 'ajustes', titulo: 'Ajustes', aparte: true, accion: function () { yo.ajustes(); } });
+  for (i = 0; i < this.lateral.length; i++) {
+    var item = this.lateral[i];
+    item.el = MC.h('div', { class: 'lat-item' + (item.aparte ? ' aparte' : '') },
+      MC.icono(item.icono), MC.h('span', { class: 'lat-nombre' }, item.titulo));
+    this.seccionesEl.appendChild(item.el);
+    (function (indice) {
+      yo.lateral[indice].el.addEventListener('click', function () {
+        if (!yo.enSecciones && !yo.enAbc) yo.guardarVuelta();
+        yo.enAbc = false;
+        yo.enSecciones = true;
+        yo.secI = indice;
+        yo.teclaSecciones('ok');
+      });
+    })(i);
+  }
+};
+
+/** Apunta dónde estaba el foco en las filas antes de ir al lateral, para volver con VOLVER. */
+PantallaInicio.prototype.guardarVuelta = function () {
+  var f = this.filas[this.fila];
+  this.vuelta = { fila: this.fila, pos: f ? f.pos : 0 };
+};
+
+/** Del lateral a las filas, donde estaba el foco. */
+PantallaInicio.prototype.volverAFilas = function () {
+  this.enSecciones = false;
+  this.enAbc = false;
+  var v = this.vuelta, f = v && this.filas[v.fila];
+  if (f) {
+    this.fila = v.fila;
+    f.pos = Math.min(v.pos, f.pelis.length - 1);
+  }
+};
+
+/** A la columna de secciones, con el foco en la pestaña que se está viendo. */
+PantallaInicio.prototype.entrarSecciones = function () {
+  if (!this.lateral.length) return;
+  if (!this.enAbc) this.guardarVuelta();
+  this.enAbc = false;
+  this.enSecciones = true;
+  this.secI = 0;
+  for (var i = 0; i < this.lateral.length; i++) if (this.lateral[i].pestana && this.lateral[i].seccion === this.seccion) this.secI = i;
+};
+
+PantallaInicio.prototype.teclaSecciones = function (t) {
+  if (t === 'arr' && this.secI > 0) this.secI--;
+  else if (t === 'aba' && this.secI < this.lateral.length - 1) this.secI++;
+  else if (t === 'der') {
+    // A la derecha, el abecedario (si la pestaña lo tiene) o las filas.
+    if (this.letras) this.entrarAbc();
+    else this.volverAFilas();
+  } else if (t === 'ok') {
+    var item = this.lateral[this.secI];
+    if (!item.pestana) {
+      this.enSecciones = false;
+      return item.accion();
+    }
+    if (item.seccion === this.seccion && this.genero === null) {
+      // Ya estaba aquí: al principio de la pestaña.
+      this.enSecciones = false;
+      this.fila = 0;
+      if (this.filas[0]) this.filas[0].pos = 0;
+    } else {
+      // Otra pestaña: se ve detrás y el foco sigue aquí, para ir con ▶ a su abecedario o elegir otra.
+      item.accion();
+      this.enSecciones = true;
+      this.vuelta = { fila: 0, pos: 0 };
+    }
+  } else if (t === 'atras') this.volverAFilas();
+  else return;
+  this.pintar();
 };
 
 /** Posición en el menú de la pestaña que se está viendo. */
@@ -339,6 +453,14 @@ PantallaInicio.prototype.entrarPantalla = function () {
 PantallaInicio.prototype.cargar = function () {
   var yo = this;
   this.mostrarTexto('Cargando películas…', '');
+  // Primero una pregunta rápida: si el ordenador ha cambiado de dirección, se nota en 3 segundos (no en 20)
+  // y MC.api lo busca en la red antes de pedir la lista.
+  var pedirLista = function () { yo.pedirLista(); };
+  MC.api.pedir('GET', '/api/estado', null, pedirLista, pedirLista, 3000);
+};
+
+PantallaInicio.prototype.pedirLista = function () {
+  var yo = this;
   MC.api.pedir('GET', '/api/peliculas', null, function (r) {
     yo.cargado = true;
     yo.pelis = r.peliculas || [];
@@ -498,6 +620,7 @@ PantallaInicio.prototype.construir = function (sinRecordar) {
   // Abecedario: el primer título de cada letra en la rejilla «de la A a la Z» (solo en las pestañas).
   this.letras = null;
   this.enAbc = false;
+  this.enSecciones = false;
   if (this.catalogo && this.seccion !== null) {
     for (i = 0; i < filas.length; i++) {
       if (!filas[i].rejilla) continue;
@@ -575,15 +698,15 @@ PantallaInicio.prototype.actual = function () {
 
 PantallaInicio.prototype.pintar = function () {
   for (var m = 0; m < this.menu.length; m++) {
-    MC.clase(this.menu[m].el, 'foco', this.fila === -1 && m === this.menuI);
+    MC.clase(this.menu[m].el, 'foco', this.fila === -1 && !this.enSecciones && m === this.menuI);
     if (this.menu[m].pestana) MC.clase(this.menu[m].el, 'activa', this.menu[m].seccion === this.seccion);
   }
   for (var i = 0; i < this.filas.length; i++) {
     var f = this.filas[i];
-    for (var k = 0; k < f.tarjetas.length; k++) MC.clase(f.tarjetas[k].el, 'foco', !this.enAbc && i === this.fila && k === f.pos);
+    for (var k = 0; k < f.tarjetas.length; k++) MC.clase(f.tarjetas[k].el, 'foco', !this.enAbc && !this.enSecciones && i === this.fila && k === f.pos);
     MC.mover(f.carril, f.rejilla ? 0 : -f.pos * ANCHO_TARJETA, 0);
   }
-  this.pintarAbc();
+  this.pintarLateral();
   // Las filas sin título (rejilla) dejan un margen arriba para que la tarjeta enfocada, que crece, se vea
   // entera (18 px: justo el hueco bajo los títulos de la fila de antes, que así no asoman).
   var arriba = this.filas[Math.max(0, this.fila)];
@@ -594,13 +717,20 @@ PantallaInicio.prototype.pintar = function () {
   this.esperaHeroe = setTimeout(function () { yo.pintarHeroe(); }, 120);
 };
 
-/** El abecedario: las letras con títulos se ven más claras; la del título enfocado, en blanco. */
-PantallaInicio.prototype.pintarAbc = function () {
+/** El lateral: la sección que se ve, marcada en rojo; en el abecedario, las letras con títulos más
+    claras y la del título enfocado en blanco. */
+PantallaInicio.prototype.pintarLateral = function () {
+  MC.clase(this.el, 'con-lateral', this.lateral.length > 0);
+  MC.clase(this.seccionesEl, 'activo', this.enSecciones);
+  for (var m = 0; m < this.lateral.length; m++) {
+    MC.clase(this.lateral[m].el, 'foco', this.enSecciones && m === this.secI);
+    MC.clase(this.lateral[m].el, 'activa', !!this.lateral[m].pestana && this.lateral[m].seccion === this.seccion);
+  }
   MC.clase(this.abc, 'visible', !!this.letras);
   MC.clase(this.abc, 'activo', this.enAbc);
   if (!this.letras) return;
   var f = this.filas[this.fila], el = this.actual();
-  var actual = this.enAbc ? null : f && f.rejilla && el && el.obra ? letraDe(el.obra.titulo) : null;
+  var actual = this.enAbc || this.enSecciones ? null : f && f.rejilla && el && el.obra ? letraDe(el.obra.titulo) : null;
   for (var k = 0; k < LETRAS.length; k++) {
     var l = this.abcLetras[k];
     MC.clase(l, 'hay', !!this.letras[LETRAS[k]]);
@@ -609,13 +739,15 @@ PantallaInicio.prototype.pintarAbc = function () {
   }
 };
 
-/** Del borde izquierdo de una fila al abecedario, en la letra del título enfocado (o la primera). */
+/** Al abecedario, en la letra del título enfocado (o la primera que haya): la rejilla va ya a esa letra. */
 PantallaInicio.prototype.entrarAbc = function () {
+  if (!this.letras) return;
   var f = this.filas[this.fila], el = this.actual(), j = -1;
   if (f && f.rejilla && el && el.obra) j = LETRAS.indexOf(letraDe(el.obra.titulo));
   for (var k = 0; j < 0 && k < LETRAS.length; k++) if (this.letras[LETRAS[k]]) j = k;
   if (j < 0) return;
-  this.abcVolver = { fila: this.fila, pos: f ? f.pos : 0 };
+  if (!this.enSecciones) this.guardarVuelta();
+  this.enSecciones = false;
   this.enAbc = true;
   this.irLetra(j);
 };
@@ -630,20 +762,17 @@ PantallaInicio.prototype.irLetra = function (j) {
 };
 
 PantallaInicio.prototype.teclaAbc = function (t) {
-  if (t === 'arr' || t === 'aba') {
-    var paso = t === 'arr' ? -1 : 1;
-    for (var j = this.abcI + paso; j >= 0 && j < LETRAS.length; j += paso) {
-      if (this.letras[LETRAS[j]]) { this.irLetra(j); break; }
+  if (t === 'arr' || t === 'aba' || t === 'pagArr' || t === 'pagAba') {
+    var paso = t === 'arr' || t === 'pagArr' ? -1 : 1, salto = t === 'pagArr' || t === 'pagAba' ? 5 : 1;
+    for (var j = this.abcI + paso; j >= 0 && j < LETRAS.length && salto > 0; j += paso) {
+      if (this.letras[LETRAS[j]]) { this.irLetra(j); salto--; }
     }
+  } else if (t === 'izq') {
+    this.entrarSecciones();            // a la columna de secciones
   } else if (t === 'der' || t === 'ok') {
     this.enAbc = false;                // al título de esa letra
   } else if (t === 'atras') {
-    this.enAbc = false;                // vuelve a donde estaba
-    var v = this.abcVolver;
-    if (v && this.filas[v.fila]) {
-      this.fila = v.fila;
-      this.filas[v.fila].pos = Math.min(v.pos, this.filas[v.fila].pelis.length - 1);
-    }
+    this.volverAFilas();               // a donde estaba
   } else return;
   this.pintar();
 };
@@ -712,6 +841,7 @@ PantallaInicio.prototype.pintarHeroeObra = function (el) {
     var v = el.video || versionPorDefecto(o.versiones), e = MC.estado(o.versiones);
     meta.push(MC.nombreVersion(v));
     if (o.versiones.length > 1) meta.push(o.versiones.length + ' versiones');
+    if (v.descargando != null) meta.push(MC.textoDescarga(v));
     if (!info) {
       var subs = [];
       for (var i = 0; i < v.subtitulos.length; i++) subs.push(v.subtitulos[i].etiqueta);
@@ -728,16 +858,24 @@ PantallaInicio.prototype.pintarHeroeObra = function (el) {
 
 PantallaInicio.prototype.tecla = function (t) {
   var f = this.filas[this.fila], nuevo = !!this.catalogo;
+  if (this.enSecciones) return this.teclaSecciones(t);
   if (this.enAbc) return this.teclaAbc(t);
   if (this.fila === -1) {
     if (t === 'izq' && this.menuI > 0) this.menuI--;
+    else if (t === 'izq' && this.lateral.length) this.entrarSecciones();
     else if (t === 'der' && this.menuI < this.menu.length - 1) this.menuI++;
     else if ((t === 'aba' || t === 'atras') && this.filas.length) this.fila = 0;
     else if (t === 'ok') return this.menu[this.menuI].accion();
     else if (t === 'atras') return MC.preguntarSalir();
     else return;
   } else if (t === 'izq' && f.pos > 0) f.pos--;
-  else if (t === 'izq' && this.letras) this.entrarAbc();
+  else if (t === 'izq' && this.letras && f.rejilla) this.entrarAbc();
+  else if (t === 'izq' && this.lateral.length) this.entrarSecciones();
+  else if ((t === 'pagArr' || t === 'pagAba') && this.filas.length) {
+    // CH+ / CH-: de cinco en cinco filas.
+    var destino = Math.max(0, Math.min(this.filas.length - 1, this.fila + (t === 'pagAba' ? 5 : -5)));
+    if (destino !== this.fila) this.cambiarFila(destino - this.fila);
+  }
   else if (t === 'der' && f.pos < f.pelis.length - 1) f.pos++;
   else if (t === 'arr') {
     // Al subir al menú, el foco va a la pestaña que se está viendo.
@@ -811,6 +949,10 @@ PantallaInicio.prototype.salirGenero = function () {
   this.pintar();
 };
 
+PantallaInicio.prototype.ajustes = function () {
+  MC.mostrar(new PantallaAjustes(this));
+};
+
 PantallaInicio.prototype.buscar = function () {
   if (!this.catalogo) return MC.mostrar(new PantallaBuscar(this.pelis, this));
   MC.mostrar(new PantallaBuscar(this.catalogo.obras.slice().sort(porTitulo).map(MC.elementoObra), this, true));
@@ -832,7 +974,7 @@ function PantallaDetalle(peli, volver, obra) {
       accion: function () { MC.reproducir(peli, false, yo); } });
   } else {
     items.push({ el: MC.h('div', { class: 'boton' }, MC.icono('play'), vista(peli) ? 'Volver a verla' : 'Reproducir'),
-      accion: function () { MC.reproducir(peli, false, yo); } });
+      accion: function () { yo.ver(); } });
   }
   if (obra && obra.versiones && obra.versiones.length > 1) {
     items.push({ el: MC.h('div', { class: 'boton secundario' }, MC.icono('capas'), 'Otras versiones (' + obra.versiones.length + ')'),
@@ -856,6 +998,7 @@ function PantallaDetalle(peli, volver, obra) {
   var meta = obra
     ? [!obra.identificada && peli.carpeta ? peli.carpeta.replace(/\//g, ' › ') : '', obra.anio, MC.nombreVersion(peli)]
     : [peli.carpeta.replace(/\//g, ' › '), MC.extension(peli.ruta), MC.tamano(peli.tamano)];
+  if (peli.descargando != null) meta.push(MC.textoDescarga(peli));
   this.el = MC.h('div', { class: 'pantalla detalle' + (obra ? ' con-obra' : '') },
     fondo,
     MC.h('div', { class: 'velo' }),
@@ -875,12 +1018,23 @@ PantallaDetalle.prototype.entrarPantalla = function () { this.lista.pintar(); };
 PantallaDetalle.prototype.tecla = function (t) {
   if (this.lista.tecla(t)) return;
   if (t === 'atras') MC.mostrar(this.volver);
-  else if (t === 'play' || t === 'playpausa') MC.reproducir(this.peli, enCurso(this.peli), this);
+  else if (t === 'play' || t === 'playpausa') {
+    if (enCurso(this.peli)) MC.reproducir(this.peli, true, this);
+    else this.ver();
+  }
+};
+
+/** «Reproducir»: si la película está en varios archivos, primero se pregunta cuál. */
+PantallaDetalle.prototype.ver = function () {
+  if (!this.elegida && this.obra && this.obra.versiones && this.obra.versiones.length > 1) return MC.elegirArchivo(this.obra, this);
+  MC.reproducir(this.peli, false, this);
 };
 
 /** Al volver del reproductor, la ficha se rehace con el progreso nuevo. */
 PantallaDetalle.prototype.rehacer = function () {
-  return new PantallaDetalle(this.peli, this.volver, this.obra);
+  var d = new PantallaDetalle(this.peli, this.volver, this.obra);
+  d.elegida = this.elegida;
+  return d;
 };
 
 /** «Otras versiones»: la ficha pasa a la versión elegida (con su propio progreso). */
@@ -889,11 +1043,80 @@ PantallaDetalle.prototype.elegirVersion = function () {
   for (var i = 0; i < versiones.length; i++) {
     var v = versiones[i];
     if (v === this.peli) actual = i;
-    opciones.push(MC.nombreVersion(v) + (enCurso(v) ? '  ·  a medias' : vista(v) ? '  ·  vista' : ''));
+    opciones.push(MC.nombreVersion(v) + (v.descargando != null ? '  ·  descargando ' + v.descargando + ' %'
+      : enCurso(v) ? '  ·  a medias' : vista(v) ? '  ·  vista' : ''));
   }
   MC.elegir('¿Qué versión quieres ver?', opciones, actual, function (n) {
-    MC.mostrar(new PantallaDetalle(versiones[n], yo.volver, yo.obra));
+    var d = new PantallaDetalle(versiones[n], yo.volver, yo.obra);
+    d.elegida = true; // ya se ha dicho cuál: «Reproducir» no vuelve a preguntar
+    MC.mostrar(d);
   });
+};
+
+// ── Ajustes ────────────────────────────────────────────────────────────
+
+/** Ajustes de esta tele: cómo se ven los subtítulos, con una muestra que cambia al momento.
+    ▲ ▼ eligen la fila, ◀ ▶ (u OK) cambian su valor; se guarda solo. */
+function PantallaAjustes(volver) {
+  var yo = this, k;
+  this.volver = volver;
+  this.i = 0;
+  this.estilo = MC.estiloSubs();
+  this.filas = [];
+  var lista = MC.h('div', { class: 'ajustes-lista' });
+  for (k = 0; k < MC.CLAVES_SUBS.length; k++) {
+    var fila = { clave: MC.CLAVES_SUBS[k], valor: MC.h('span', { class: 'ajuste-valor' }) };
+    fila.el = MC.h('div', { class: 'ajuste' },
+      MC.h('span', { class: 'ajuste-nombre' }, MC.OPCIONES_SUBS[fila.clave].titulo),
+      MC.h('span', { class: 'ajuste-flecha' }, '‹'), fila.valor, MC.h('span', { class: 'ajuste-flecha' }, '›'));
+    this.filas.push(fila);
+  }
+  this.filas.push({ restablecer: true, el: MC.h('div', { class: 'ajuste ajuste-boton' }, 'Dejarlos como venían') });
+  for (k = 0; k < this.filas.length; k++) {
+    lista.appendChild(this.filas[k].el);
+    (function (indice) {
+      yo.filas[indice].el.addEventListener('click', function () {
+        yo.i = indice;
+        yo.tecla('ok');
+      });
+    })(k);
+  }
+  this.muestra = MC.h('div', { class: 'subtitulos' },
+    MC.h('span', null, 'Así se verán los subtítulos'), MC.h('span', null, 'mientras ves una película o una serie.'));
+  this.el = MC.h('div', { class: 'pantalla ajustes' },
+    MC.h('div', { class: 'menu' }, logo()),
+    MC.h('h1', { class: 'ajustes-titulo' }, 'Ajustes'),
+    MC.h('div', { class: 'ajustes-ayuda' }, '▲ ▼ elegir  ·  ◀ ▶ cambiar  ·  VOLVER: salir'),
+    MC.h('h2', { class: 'ajustes-seccion' }, 'Subtítulos'),
+    lista,
+    MC.h('div', { class: 'muestra-subs' }, this.muestra));
+  this.pintar();
+}
+
+PantallaAjustes.prototype.pintar = function () {
+  for (var k = 0; k < this.filas.length; k++) {
+    var f = this.filas[k];
+    MC.clase(f.el, 'foco', k === this.i);
+    if (f.clave) f.valor.textContent = MC.nombreOpcionSubs(f.clave, this.estilo[f.clave]);
+  }
+  MC.pintarEstiloSubs(this.muestra, this.estilo);
+};
+
+PantallaAjustes.prototype.tecla = function (t) {
+  var f = this.filas[this.i];
+  if (t === 'arr' && this.i > 0) this.i--;
+  else if (t === 'aba' && this.i < this.filas.length - 1) this.i++;
+  else if ((t === 'izq' || t === 'der' || t === 'ok') && f.clave) {
+    MC.cambiarOpcionSubs(this.estilo, f.clave, t === 'izq' ? -1 : 1);
+    MC.guardarEstiloSubs(this.estilo);
+  } else if (t === 'ok' && f.restablecer) {
+    this.estilo = {};
+    MC.guardarEstiloSubs(this.estilo);
+    this.estilo = MC.estiloSubs();
+    MC.aviso('Subtítulos como venían');
+  } else if (t === 'atras') return MC.mostrar(this.volver);
+  else return;
+  this.pintar();
 };
 
 // ── Buscar ─────────────────────────────────────────────────────────────

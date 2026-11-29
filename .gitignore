@@ -25,3 +25,4 @@ android/app/build/
 android/local.properties
 tizen/compilado/
 tizen/*.wgt
+orsay/para-usb/

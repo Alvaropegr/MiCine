@@ -48,48 +48,86 @@
             app:singleSelection="true" />
     </HorizontalScrollView>
 
-    <FrameLayout
-        android:id="@+id/contenido"
+    <LinearLayout
+        android:id="@+id/cuerpo"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
+        android:layout_weight="1"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
 
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/listaPeliculas"
-            android:layout_width="match_parent"
+        <!-- Solo en la tele, siempre a la vista: la columna de secciones y, a su derecha, el abecedario de la
+             cuadrícula «de la A a la Z» (los rellena LateralTele). -->
+        <ScrollView
+            android:id="@+id/lateral"
+            android:layout_width="68dp"
             android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:padding="8dp" />
+            android:overScrollMode="never"
+            android:scrollbars="none"
+            android:visibility="gone">
 
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/listaDescargas"
-            android:layout_width="match_parent"
+            <LinearLayout
+                android:id="@+id/lateralSecciones"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp" />
+        </ScrollView>
+
+        <LinearLayout
+            android:id="@+id/abecedario"
+            android:layout_width="30dp"
             android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:paddingTop="8dp"
-            android:paddingBottom="8dp"
+            android:layout_marginStart="4dp"
+            android:orientation="vertical"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
             android:visibility="gone" />
 
-        <TextView
-            android:id="@+id/vacio"
+        <!-- Lo último de la fila: ocupa el ancho que dejan la columna y el abecedario (o todo, si no están). -->
+        <FrameLayout
+            android:id="@+id/contenido"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:gravity="center"
-            android:lineSpacingExtra="4dp"
-            android:padding="32dp"
-            android:textColor="@color/tenue"
-            android:textSize="15sp"
-            android:visibility="gone" />
+            android:layout_height="match_parent">
 
-        <com.google.android.material.progressindicator.CircularProgressIndicator
-            android:id="@+id/cargando"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:indeterminate="true"
-            android:visibility="gone" />
-    </FrameLayout>
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/listaPeliculas"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:padding="8dp" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/listaDescargas"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/vacio"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:lineSpacingExtra="4dp"
+                android:padding="32dp"
+                android:textColor="@color/tenue"
+                android:textSize="15sp"
+                android:visibility="gone" />
+
+            <com.google.android.material.progressindicator.CircularProgressIndicator
+                android:id="@+id/cargando"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:indeterminate="true"
+                android:visibility="gone" />
+        </FrameLayout>
+    </LinearLayout>
 
     <com.google.android.material.bottomnavigation.BottomNavigationView
         android:id="@+id/navegacion"

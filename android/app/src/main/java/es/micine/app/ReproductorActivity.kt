@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -57,11 +58,28 @@ class ReproductorActivity : AppCompatActivity() {
     private lateinit var cuentaSiguiente: TextView
 
     private lateinit var ruta: String
+    private lateinit var origen: String
+    private var subtitulosExternos: List<String> = emptyList()
+    private var inicioMs = 0L
     private var duracionMs = 0L
     private var arrastrando = false
     private var ultimoGuardado = 0L
     private var seguirAlVolver = true
     private var escala = 0
+
+    /** Entre onStart y onStop: el vídeo está a la vista. */
+    private var enPantalla = false
+
+    // Cambiar el estilo de los subtítulos obliga a volver a abrir el vídeo (VLC solo lo lee al crearse):
+    // se hace en el mismo punto, con el mismo audio y los mismos subtítulos, y en pausa si lo estaba.
+    private var estiloPendiente = false
+    private var pistasPendientes: Pistas? = null
+    private var restaurarPistasHasta = 0L
+    private var pausarAlEmpezar = false
+    private val aplicarEstilo = Runnable { aplicarEstiloSubtitulos() }
+
+    /** Audio y subtítulos elegidos (por número de pista y, por si cambiara, por nombre). */
+    private class Pistas(val audio: Int, val nombreAudio: String?, val subtitulo: Int, val nombreSubtitulo: String?)
 
     /** Episodio que va después de este (si lo hay) y segundos que faltan para que empiece solo. */
     private var siguiente: Siguiente? = null
@@ -114,8 +132,9 @@ class ReproductorActivity : AppCompatActivity() {
         pantallaCompleta()
 
         ruta = intent.getStringExtra(EXTRA_RUTA).orEmpty()
-        val origen = intent.getStringExtra(EXTRA_ORIGEN).orEmpty()
-        val inicioMs = intent.getLongExtra(EXTRA_INICIO_MS, 0L)
+        origen = intent.getStringExtra(EXTRA_ORIGEN).orEmpty()
+        inicioMs = intent.getLongExtra(EXTRA_INICIO_MS, 0L)
+        subtitulosExternos = intent.getStringArrayListExtra(EXTRA_SUBTITULOS).orEmpty()
 
         videoLayout = findViewById(R.id.video)
         controles = findViewById(R.id.controles)
@@ -145,21 +164,8 @@ class ReproductorActivity : AppCompatActivity() {
             findViewById<View>(R.id.barraInferior).setPaddingRelative(dp(48), 0, dp(48), dp(24))
         }
 
-        libVlc = LibVLC(this, arrayListOf("--audio-time-stretch", "--http-reconnect", "--no-stats"))
-        reproductor = MediaPlayer(libVlc)
-        val media = if (origen.startsWith("http")) Media(libVlc, Uri.parse(origen)) else Media(libVlc, origen)
-        media.setHWDecoderEnabled(true, false)
-        media.addOption(":network-caching=2500")
-        if (inicioMs > 0) {
-            media.addOption(":start-time=${inicioMs / 1000.0}")
-            mostrarAviso("Continuando desde ${formatoTiempo(inicioMs)}", 3000)
-        }
-        intent.getStringArrayListExtra(EXTRA_SUBTITULOS).orEmpty().forEach {
-            media.addSlave(IMedia.Slave(IMedia.Slave.Type.Subtitle, 4, it))
-        }
-        reproductor.media = media
-        media.release()
-        reproductor.setEventListener(::alEvento)
+        abrirVideo(inicioMs)
+        if (inicioMs > 0) mostrarAviso("Continuando desde ${formatoTiempo(inicioMs)}", 3000)
 
         onBackPressedDispatcher.addCallback(this, atrasOcultaControles)
         window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener { _, _ -> actualizarAtras() }
@@ -169,8 +175,32 @@ class ReproductorActivity : AppCompatActivity() {
         actualizarAtras()
     }
 
+    /** Crea VLC con el estilo de subtítulos guardado (solo lo lee al crearse) y abre el vídeo en [desdeMs]. */
+    private fun abrirVideo(desdeMs: Long) {
+        libVlc = LibVLC(this, OPCIONES_VLC + EstiloSubs.leer(this).opcionesVlc())
+        reproductor = MediaPlayer(libVlc)
+        val media = if (origen.startsWith("http")) Media(libVlc, Uri.parse(origen)) else Media(libVlc, origen)
+        media.setHWDecoderEnabled(true, false)
+        media.addOption(":network-caching=2500")
+        if (desdeMs > 0) media.addOption(":start-time=${desdeMs / 1000.0}")
+        subtitulosExternos.forEach { media.addSlave(IMedia.Slave(IMedia.Slave.Type.Subtitle, 4, it)) }
+        reproductor.media = media
+        media.release()
+        reproductor.setEventListener(::alEvento)
+    }
+
+    private fun cerrarVideo() {
+        reproductor.setEventListener(null)
+        reproductor.stop()
+        reproductor.release()
+        libVlc.release()
+    }
+
     override fun onStart() {
         super.onStart()
+        enPantalla = true
+        // Se cambió el estilo de los subtítulos y se salió de la app antes de aplicarlo.
+        if (estiloPendiente && !terminado) volverAAbrir(enPausa = false)
         reproductor.attachViews(videoLayout, null, true, false)
         reproductor.videoScale = escalas[escala].first
         if (seguirAlVolver) reproductor.play()
@@ -180,6 +210,8 @@ class ReproductorActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        enPantalla = false
+        manejador.removeCallbacks(aplicarEstilo)
         seguirAlVolver = reproductor.isPlaying
         guardarProgreso()
         reproductor.pause()
@@ -190,10 +222,7 @@ class ReproductorActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         manejador.removeCallbacksAndMessages(null)
-        reproductor.setEventListener(null)
-        reproductor.stop()
-        reproductor.release()
-        libVlc.release()
+        cerrarVideo()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -336,7 +365,13 @@ class ReproductorActivity : AppCompatActivity() {
                 cargando.isVisible = false
                 botonReproducir.setImageResource(R.drawable.ic_pause)
                 programarOcultar()
+                restaurarPistas()
+                if (pausarAlEmpezar) {
+                    pausarAlEmpezar = false
+                    reproductor.pause()
+                }
             }
+            MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESSelected -> restaurarPistas()
             MediaPlayer.Event.Paused -> {
                 botonReproducir.setImageResource(R.drawable.ic_play)
                 mostrarControles(true)
@@ -352,6 +387,8 @@ class ReproductorActivity : AppCompatActivity() {
                     textoTiempo.text = formatoTiempo(evento.timeChanged)
                 }
                 if (SystemClock.elapsedRealtime() - ultimoGuardado > 15_000) guardarProgreso()
+                // Tras volver a abrir el vídeo, las pistas se mantienen un par de segundos (VLC elige las suyas al empezar).
+                if (pistasPendientes != null && evento.timeChanged >= restaurarPistasHasta) pistasPendientes = null
             }
             MediaPlayer.Event.EndReached -> {
                 guardarProgreso(terminada = true)
@@ -514,7 +551,97 @@ class ReproductorActivity : AppCompatActivity() {
             mostrarAviso("Esta película no tiene subtítulos")
             return
         }
-        elegirPista("Subtítulos", pistas, reproductor.spuTrack) { reproductor.spuTrack = it }
+        // Junto a las pistas, «Cómo se ven»: tamaño, color, fondo y letra (como en la app de la tele).
+        elegirPista("Subtítulos", pistas, reproductor.spuTrack, "Cómo se ven" to ::elegirEstiloSubtitulos) {
+            reproductor.spuTrack = it
+        }
+    }
+
+    /** Tamaño, color, fondo y letra de los subtítulos, en una tira arriba: la película se sigue viendo debajo. */
+    private fun elegirEstiloSubtitulos() {
+        manejador.removeCallbacks(ocultarControles)
+        mostrarControles(false) // que no tapen los subtítulos
+        val panel = PanelSubtitulos(this, enReproductor = true) { programarEstilo() }
+        val dialogo = MaterialAlertDialogBuilder(this)
+            .setView(panel.vista)
+            .setBackgroundInsetTop(dp(12))
+            .setBackgroundInsetBottom(dp(12))
+            .setOnDismissListener {
+                if (estiloPendiente) aplicarEstiloSubtitulos()
+                programarOcultar()
+                pantallaCompleta()
+            }
+            .create()
+        panel.listo?.setOnClickListener { dialogo.dismiss() }
+        dialogo.show()
+        dialogo.window?.apply {
+            setGravity(Gravity.TOP)
+            setDimAmount(0.15f)
+        }
+        panel.enfocar()
+    }
+
+    /**
+     * Cada cambio se ve en la película en cuanto se deja de pulsar: VLC no cambia el estilo en marcha y hay que
+     * volver a abrir el vídeo (tarda un momento), así que no se hace a cada pulsación.
+     */
+    private fun programarEstilo() {
+        estiloPendiente = true
+        manejador.removeCallbacks(aplicarEstilo)
+        manejador.postDelayed(aplicarEstilo, 1200)
+    }
+
+    private fun aplicarEstiloSubtitulos() {
+        manejador.removeCallbacks(aplicarEstilo)
+        if (!estiloPendiente || !enPantalla) return // fuera de la app: se aplica al volver (onStart)
+        if (terminado || panelSiguiente.isVisible) {
+            estiloPendiente = false // ya acabó: el siguiente vídeo saldrá con el estilo nuevo
+            return
+        }
+        val enPausa = !reproductor.isPlaying
+        reproductor.detachViews()
+        volverAAbrir(enPausa)
+        reproductor.attachViews(videoLayout, null, true, false)
+        reproductor.videoScale = escalas[escala].first
+        reproductor.play()
+        cargando.isVisible = true
+    }
+
+    /**
+     * Cierra VLC y lo vuelve a crear (con el estilo de ahora) en el mismo punto, con las mismas pistas.
+     * [enPausa]: al empezar a verse, se pausa (estaba en pausa: así se ve el fotograma con el estilo nuevo).
+     */
+    private fun volverAAbrir(enPausa: Boolean) {
+        estiloPendiente = false
+        val actual = if (destinoBusqueda >= 0) destinoBusqueda else reproductor.time
+        val desde = if (actual > 0) actual else inicioMs
+        val audios = reproductor.audioTracks.orEmpty()
+        val subtitulos = reproductor.spuTracks.orEmpty()
+        val audio = reproductor.audioTrack
+        val subtitulo = reproductor.spuTrack
+        pistasPendientes = Pistas(
+            audio, audios.firstOrNull { it.id == audio }?.name,
+            subtitulo, subtitulos.firstOrNull { it.id == subtitulo }?.name,
+        )
+        restaurarPistasHasta = desde + 2000
+        pausarAlEmpezar = enPausa
+        cancelarBusqueda()
+        cerrarVideo()
+        abrirVideo(desde)
+    }
+
+    /** Tras volver a abrir el vídeo, vuelve a poner el audio y los subtítulos que se estaban usando. */
+    private fun restaurarPistas() {
+        val p = pistasPendientes ?: return
+        elegirIgual(reproductor.audioTracks.orEmpty(), p.audio, p.nombreAudio, reproductor.audioTrack) { reproductor.audioTrack = it }
+        elegirIgual(reproductor.spuTracks.orEmpty(), p.subtitulo, p.nombreSubtitulo, reproductor.spuTrack) { reproductor.spuTrack = it }
+    }
+
+    private fun elegirIgual(
+        pistas: Array<out MediaPlayer.TrackDescription>, id: Int, nombre: String?, actual: Int, elegir: (Int) -> Unit,
+    ) {
+        val pista = pistas.firstOrNull { it.id == id } ?: pistas.firstOrNull { nombre != null && it.name == nombre } ?: return
+        if (pista.id != actual) elegir(pista.id)
     }
 
     private fun elegirAudio() {
@@ -526,15 +653,24 @@ class ReproductorActivity : AppCompatActivity() {
         elegirPista("Audio", pistas, reproductor.audioTrack) { reproductor.audioTrack = it }
     }
 
-    private fun elegirPista(titulo: String, pistas: Array<out MediaPlayer.TrackDescription>, actual: Int, elegir: (Int) -> Unit) {
+    /** [otroBoton]: un botón más abajo del todo (nombre y qué hace). */
+    private fun elegirPista(
+        titulo: String,
+        pistas: Array<out MediaPlayer.TrackDescription>,
+        actual: Int,
+        otroBoton: Pair<String, () -> Unit>? = null,
+        elegir: (Int) -> Unit,
+    ) {
         manejador.removeCallbacks(ocultarControles)
         val nombres = pistas.map { if (it.id == -1) "Desactivados" else it.name ?: "Pista ${it.id}" }.toTypedArray()
         MaterialAlertDialogBuilder(this)
             .setTitle(titulo)
             .setSingleChoiceItems(nombres, pistas.indexOfFirst { it.id == actual }) { dialogo, i ->
+                pistasPendientes = null // lo elegido aquí manda
                 elegir(pistas[i].id)
                 dialogo.dismiss()
             }
+            .apply { if (otroBoton != null) setNeutralButton(otroBoton.first) { _, _ -> otroBoton.second() } }
             .setOnDismissListener { programarOcultar(); pantallaCompleta() }
             .show()
     }
@@ -562,5 +698,6 @@ class ReproductorActivity : AppCompatActivity() {
         const val EXTRA_SUBTITULOS = "subtitulos"
         const val EXTRA_INICIO_MS = "inicio_ms"
         private const val SEGUNDOS_SIGUIENTE = 10
+        private val OPCIONES_VLC = listOf("--audio-time-stretch", "--http-reconnect", "--no-stats")
     }
 }

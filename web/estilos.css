@@ -201,6 +201,7 @@ kbd { font-family: inherit; background: var(--panel-2); border: 1px solid var(--
 .ver-todo { color: var(--tenue); text-decoration: none; font-size: .9rem; white-space: nowrap; }
 .ver-todo:hover { color: var(--texto); }
 .chapa.serie { background: rgba(0, 0, 0, .65); color: #fff; }
+.chapa.descargando { top: auto; bottom: 8px; background: rgba(245, 165, 36, .92); color: #1a1205; text-transform: none; }
 .tarjeta-identificar {
   position: absolute; left: 8px; right: 8px; bottom: 3.6rem; border: 0; border-radius: 8px; padding: .4rem .5rem;
   background: rgba(229, 72, 77, .92); color: #fff; font-weight: 700; font-size: .82rem; cursor: pointer;
@@ -253,6 +254,15 @@ dialog.dialogo.ancho { width: min(720px, calc(100vw - 32px)); }
 .resultado-tmdb:hover, .resultado-tmdb:focus-visible { border-color: var(--acento); }
 .resultado-tmdb img, .resultado-tmdb .sin-imagen { width: 56px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; display: grid; place-items: center; background: var(--panel); }
 .resultado-tmdb p { margin: .25rem 0 0; font-size: .85rem; }
+.codigo-tele { font-size: 1.6rem; letter-spacing: .25em; text-align: center; font-variant-numeric: tabular-nums; }
+.opcion-version {
+  display: flex; flex-direction: column; gap: .2rem; text-align: left; background: var(--panel-2); color: var(--texto);
+  border: 1px solid var(--borde); border-radius: 10px; padding: .7rem .8rem; cursor: pointer; font: inherit;
+}
+.opcion-version:hover:not(:disabled), .opcion-version:focus-visible { border-color: var(--acento); }
+.opcion-version:disabled { cursor: not-allowed; opacity: .6; }
+.opcion-version .descargando { color: #f5a524; font-size: .85rem; }
+.opcion-version .ruta-version { font-size: .78rem; overflow-wrap: anywhere; }
 
 .ayuda-fire { margin-top: 1rem; color: var(--tenue); }
 .ayuda-fire summary { cursor: pointer; color: var(--texto); }

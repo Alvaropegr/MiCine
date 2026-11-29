@@ -57,9 +57,21 @@ namespace MiCine
         readonly Objeto datos;
         readonly Random azar = new Random();
 
+        // Para averiguar qué le pasa a una tele: con MICINE_DLNA_REGISTRO=1 se apunta cada petición en datos\dlna-registro.txt
+        readonly string rutaRastro;
+        readonly object cerrojoRastro = new object();
+
+        internal void Rastro(string texto)
+        {
+            if (rutaRastro == null) return;
+            try { lock (cerrojoRastro) File.AppendAllText(rutaRastro, DateTime.Now.ToString("HH:mm:ss.fff", Py.Inv) + " " + texto + "\r\n", Py.Utf8); }
+            catch (Exception) { }
+        }
+
         public Dlna(string carpetaDatos, Servidor servidor)
         {
             Servidor = servidor;
+            if (Environment.GetEnvironmentVariable("MICINE_DLNA_REGISTRO") == "1") rutaRastro = Path.Combine(carpetaDatos, "dlna-registro.txt");
             rutaDatos = Path.Combine(carpetaDatos, "dlna.json");
             datos = Json.LeerArchivo(rutaDatos, new Objeto()) as Objeto ?? new Objeto();
             if (!(datos["udn"] is string)) datos["udn"] = Guid.NewGuid().ToString();
@@ -319,7 +331,8 @@ namespace MiCine
             {
                 if (catalogo != null && (DateTime.UtcNow - catalogoHora).TotalSeconds < 15) return catalogo;
                 var c = new Catalogo();
-                c.Peliculas = Servidor.Biblioteca.Listar();
+                // Lo que aún se está descargando no sale: la tele no lo podría poner
+                c.Peliculas = Servidor.Biblioteca.Listar().Where(p => p["descargando"] == null).ToList();
                 List<object> secciones;
                 Objeto obras = Servidor.Identificacion.Clasificar(c.Peliculas, out secciones);
                 Servidor.Caratulas.Revisar(c.Peliculas);
@@ -336,6 +349,23 @@ namespace MiCine
                 Sondear(c.Peliculas);
                 return c;
             }
+        }
+
+        /// <summary>Más títulos que esto en una sección: se reparten en carpetas por letra.</summary>
+        const int AGRUPAR_POR_LETRA = 60;
+
+        /// <summary>La letra de la carpeta: A-Z sin acentos (la Ñ con la N) o «#» para números y signos.</summary>
+        static string LetraDe(string titulo)
+        {
+            string t = (titulo ?? "").Normalize(System.Text.NormalizationForm.FormD);
+            foreach (char c in t)
+            {
+                if (char.IsWhiteSpace(c) || "¡¿\"'«(.[".IndexOf(c) >= 0) continue;
+                if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
+                char m = char.ToUpperInvariant(c);
+                return m >= 'A' && m <= 'Z' ? m.ToString() : "#";
+            }
+            return "#";
         }
 
         /// <summary>
@@ -367,11 +397,12 @@ namespace MiCine
                     if (!series.TryGetValue(obra, out l)) series[obra] = l = new List<Objeto>();
                     l.Add(p);
                 }
+                var carpetasSeries = new List<Nodo>();
                 foreach (string obra in series.Keys.OrderBy(o => Py.Str(obras.ObjetoDe(o)["titulo"]), Comparer<string>.Create(Py.Comparar)))
                 {
                     var o = obras.ObjetoDe(obra);
                     Nodo serie = nodo(IdDe("o", sid + "|" + obra), seccion.Id, Py.Str(o["titulo"]) + (o["anio"] != null ? " (" + Py.Str(o["anio"]) + ")" : ""));
-                    seccion.Hijos.Add(serie);
+                    carpetasSeries.Add(serie);
                     foreach (var porTemporada in series[obra].GroupBy(p => (long)Py.ANumero(p["temporada"])).OrderBy(g => g.Key))
                     {
                         Nodo temporada = nodo(IdDe("t", sid + "|" + obra + "/" + porTemporada.Key), serie.Id, "Temporada " + porTemporada.Key);
@@ -393,8 +424,31 @@ namespace MiCine
                 {
                     bool varias = pelis.Count(x => (string)x["obra"] == (string)p["obra"]) > 1;
                     if (varias && p["version"] != null) p["titulo_dlna"] = Py.Str(p["titulo"]) + " · " + p["version"];
-                    seccion.Videos.Add(p);
                 }
+                if (carpetasSeries.Count + pelis.Count <= AGRUPAR_POR_LETRA)
+                {
+                    seccion.Hijos.AddRange(carpetasSeries);
+                    seccion.Videos.AddRange(pelis);
+                    continue;
+                }
+                // Muchos títulos: una carpeta por letra (con el mando de la tele no se baja por cientos).
+                var porLetra = new SortedDictionary<string, Nodo>(StringComparer.Ordinal);
+                Func<string, Nodo> carpetaLetra = titulo =>
+                {
+                    string l = LetraDe(titulo);
+                    Nodo n;
+                    if (!porLetra.TryGetValue(l, out n))
+                        porLetra[l] = n = nodo("l-" + sid + "-" + (l == "#" ? "0" : l), seccion.Id, l == "#" ? "0-9 y otros" : l);
+                    return n;
+                };
+                foreach (var serie in carpetasSeries)
+                {
+                    Nodo l = carpetaLetra(serie.Titulo);
+                    serie.Padre = l.Id;
+                    l.Hijos.Add(serie);
+                }
+                foreach (var p in pelis) carpetaLetra(Py.Str(p["titulo"])).Videos.Add(p);
+                seccion.Hijos.AddRange(porLetra.Values); // «#» va antes que la A
             }
             if (c.Recientes.Count > 0) { Nodo r = nodo("r", "0", "Añadidas recientemente"); r.Videos.AddRange(c.Recientes); c.Raiz.Hijos.Add(r); }
             Nodo v = nodo("v", "0", "Todas las películas");
@@ -685,6 +739,7 @@ namespace MiCine
             if (!string.Equals((CabeceraSsdp(busqueda, "MAN") ?? "").Trim('"'), "ssdp:discover", StringComparison.OrdinalIgnoreCase)) return;
             string st = CabeceraSsdp(busqueda, "ST") ?? "";
             var respuestas = Anunciables().Where(t => st == "ssdp:all" || string.Equals(t.Key, st, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (respuestas.Count > 0) Rastro(quien + " M-SEARCH ST=" + st + " · UA=" + (CabeceraSsdp(busqueda, "USER-AGENT") ?? "-"));
             if (respuestas.Count == 0) return;
             IPAddress local = enlace.Equals(IPAddress.Any) ? IpHacia(quien.Address) : enlace;
             if (local == null || !EsDeCasa(local)) return;
@@ -839,6 +894,10 @@ namespace MiCine
                 string ruta = rutaPeticion;
                 int q = ruta.IndexOf('?');
                 if (q >= 0) ruta = ruta.Substring(0, q);
+                if (dlna != null)
+                    dlna.Rastro(con.IpRemota + " " + metodo + " " + rutaPeticion + " · UA=" + (Cabecera("User-Agent") ?? "-") +
+                        (Cabecera("SOAPACTION") != null ? " · SOAP=" + Cabecera("SOAPACTION") : "") +
+                        (Cabecera("CALLBACK") != null ? " · CALLBACK=" + Cabecera("CALLBACK") : ""));
                 // Solo la red de casa: nada que llegue de internet ni por un túnel.
                 if (!Dlna.EsDeCasa(con.IpRemota) || Manejador.PorTunel(con, cabeceras)) { con.Cerrar = true; Texto(403, "Solo para la red de casa"); return; }
                 if (dlna == null) { con.Cerrar = true; Texto(404, "DLNA desactivado"); return; }
@@ -867,11 +926,13 @@ namespace MiCine
             catch (Desconectado) { con.Cerrar = true; }
             catch (ErrorPeticion e)
             {
+                if (dlna != null) dlna.Rastro("  → " + e.Codigo + " " + e.Message);
                 con.Cerrar = true;
                 try { Texto(e.Codigo, e.Message); } catch (Exception) { }
             }
             catch (Exception e)
             {
+                if (dlna != null) dlna.Rastro("  → error: " + e.Message);
                 Registro.Error("DLNA " + metodo + " " + rutaPeticion, e);
                 con.Cerrar = true;
                 if (!con.CabecerasEnviadas) { try { Texto(500, "Error interno del servidor"); } catch (Exception) { } }
@@ -1000,6 +1061,7 @@ namespace MiCine
 
         void Fallo(int codigo, string descripcion)
         {
+            dlna.Rastro("  → fallo UPnP " + codigo + " " + descripcion);
             EnviarXml(500, Sobre("<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail>" +
                 "<UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>" + codigo + "</errorCode><errorDescription>" +
                 X(descripcion) + "</errorDescription></UPnPError></detail></s:Fault>"), Lista("EXT", ""));
@@ -1053,10 +1115,11 @@ namespace MiCine
                 case "GetSortCapabilities": Respuesta(servicio, nombre, "SortCaps", "dc:title"); return;
                 case "GetSystemUpdateID": Respuesta(servicio, nombre, "Id", dlna.Actualizacion.ToString(Py.Inv)); return;
                 case "X_GetFeatureList":
-                    // Las Samsung abren «Vídeos» en el contenedor que se diga aquí.
+                    // Las Samsung abren «Vídeos» en el contenedor que se diga aquí: en la raíz, con sus carpetas
+                    // (Películas, Series…); con «v» salía la lista de todo, mezclado.
                     Respuesta(servicio, nombre, "FeatureList", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Features xmlns=\"urn:schemas-upnp-org:av:avs\" " +
                         "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"urn:schemas-upnp-org:av:avs http://www.upnp.org/schemas/av/avs.xsd\">" +
-                        "<Feature name=\"samsung.com_BASICVIEW\" version=\"1\"><container id=\"v\" type=\"object.item.videoItem\"/></Feature></Features>");
+                        "<Feature name=\"samsung.com_BASICVIEW\" version=\"1\"><container id=\"0\" type=\"object.item.videoItem\"/></Feature></Features>");
                     return;
                 case "X_SetBookmark":
                     Marcar(args);
@@ -1101,6 +1164,8 @@ namespace MiCine
             if (id == "") id = "0";
 
             string estado = dlna.EstadoDe(con.IpRemota, cabeceras, true);
+            dlna.Rastro("  Browse " + bandera + " id=" + id + " desde=" + desde + " cuantos=" + cuantos + " · aparato " + estado +
+                " · filtro=" + Arg(args, "Filter"));
             var elementos = new List<string>();
             int total;
             if (estado != Dlna.PERMITIDO)
@@ -1146,6 +1211,7 @@ namespace MiCine
         void Resultado(List<string> elementos, int total)
         {
             string didl = DIDL + string.Join("", elementos) + "</DIDL-Lite>";
+            dlna.Rastro("  → " + elementos.Count + " de " + total + " · " + (didl.Length > 1500 ? didl.Substring(0, 1500) + "…" : didl));
             Respuesta(Dlna.SERVICIO_CD, "Browse", "Result", didl, "NumberReturned", elementos.Count.ToString(Py.Inv),
                 "TotalMatches", total.ToString(Py.Inv), "UpdateID", dlna.Actualizacion.ToString(Py.Inv));
         }

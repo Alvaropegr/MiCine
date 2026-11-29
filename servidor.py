@@ -27,6 +27,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -81,6 +82,8 @@ IDIOMAS = {
     "fr": "Francés", "fre": "Francés", "fra": "Francés", "it": "Italiano", "ita": "Italiano",
     "de": "Alemán", "ger": "Alemán", "deu": "Alemán", "pt": "Portugués", "por": "Portugués",
     "ca": "Catalán", "cat": "Catalán", "forced": "forzados",
+    # Los que baja MiCine.exe (nombre.es.opensubtitles.srt): «Español (OpenSubtitles.com)», como piden ellos.
+    "opensubtitles": "OpenSubtitles.com",
 }
 ESTATICOS = {
     ".html": "text/html; charset=utf-8",
@@ -160,6 +163,49 @@ def validar_contrasena(contrasena) -> str:
     if not isinstance(contrasena, str) or not 6 <= len(contrasena) <= 200:
         raise ErrorPeticion("La contraseña debe tener al menos 6 caracteres")
     return contrasena
+
+
+MARGEN_DESCARGA = 1 << 20  # lo que falte por debajo de 1 MB es redondeo del disco
+
+
+def porcentaje_descargado(ruta, info: os.stat_result) -> int | None:
+    """Vídeos que aún se están descargando: uTorrent (y casi todos los programas de torrents) crean el archivo
+    «disperso» con su tamaño final y lo van rellenando a trozos, así que ocupa en el disco menos de lo que mide.
+    Devuelve el porcentaje descargado (0-99) o None si está completo o no se puede saber (si el programa
+    reserva el espacio entero al empezar, sale como uno más)."""
+    tamano = info.st_size
+    if tamano < MARGEN_DESCARGA:
+        return None
+    if os.name == "nt":
+        atributos = getattr(info, "st_file_attributes", 0)
+        if not atributos & 0x200 or atributos & 0x800:  # FILE_ATTRIBUTE_SPARSE_FILE / COMPRESSED
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            funcion = kernel32.GetCompressedFileSizeW
+            funcion.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD))
+            funcion.restype = wintypes.DWORD
+            alto = wintypes.DWORD(0)
+            bajo = funcion(str(ruta), ctypes.byref(alto))
+            if bajo == 0xFFFFFFFF and ctypes.get_last_error():
+                return None
+            en_disco = (alto.value << 32) | bajo
+        except (OSError, AttributeError, ValueError):
+            return None
+    else:
+        bloques = getattr(info, "st_blocks", None)
+        if not bloques:  # sin dato (o un disco de red que no lo da)
+            return None
+        en_disco = bloques * 512
+    if tamano - en_disco < MARGEN_DESCARGA:
+        return None
+    return min(99, en_disco * 100 // tamano)
+
+
+def aviso_descarga(porcentaje: int) -> str:
+    return f"Aún se está descargando ({porcentaje} %). Podrás verla cuando termine."
 
 
 def titulo_legible(nombre: str) -> str:
@@ -376,6 +422,74 @@ class Limitador:
             self.fallos.pop(ip, None)
 
 
+class Vinculos:
+    """Entrar en una tele sin teclear la contraseña (las Samsung antiguas no tienen teclado en pantalla):
+    la tele pide un código de 6 cifras y lo enseña; quien ya ha entrado en la web (en el móvil o el
+    ordenador) lo escribe en «Vincular una tele» y la tele queda dentro con su usuario.
+    Los códigos viven solo en memoria y caducan a los 10 minutos. Igual que Vinculos.cs."""
+
+    DURACION = 600
+    MAXIMO = 20  # códigos pendientes a la vez (los más viejos se descartan)
+
+    def __init__(self):
+        self.lista: list[dict] = []
+        self.lock = threading.Lock()
+
+    def _limpiar(self) -> None:
+        ahora = time.time()
+        self.lista = [p for p in self.lista if p["caduca"] > ahora]
+
+    def pedir(self, ip: str) -> dict:
+        with self.lock:
+            self._limpiar()
+            del self.lista[:max(0, len(self.lista) - self.MAXIMO + 1)]
+            usados = {p["codigo"] for p in self.lista}
+            codigo = f"{secrets.randbelow(1000000):06d}"
+            while codigo in usados:
+                codigo = f"{secrets.randbelow(1000000):06d}"
+            nuevo = {"codigo": codigo, "secreto": secrets.token_urlsafe(32), "usuario": None, "ip": ip,
+                     "caduca": time.time() + self.DURACION}
+            self.lista.append(nuevo)
+            return {"codigo": codigo, "secreto": nuevo["secreto"], "segundos": self.DURACION}
+
+    def aprobar(self, codigo: str, usuario: str) -> str | None:
+        """Quien ya ha entrado escribe el código: la tele queda con su usuario. Devuelve la IP de la tele o None."""
+        codigo = codigo.replace(" ", "").replace("-", "")
+        with self.lock:
+            self._limpiar()
+            for p in self.lista:
+                if p["codigo"] == codigo and p["usuario"] is None:
+                    p["usuario"] = usuario
+                    return p["ip"]
+        return None
+
+    def estado(self, secreto: str) -> str | None:
+        """None si el código no existe o ha caducado; "" si aún espera; el usuario si ya lo han aprobado
+        (y entonces el código se borra: solo vale una vez)."""
+        if not secreto:
+            return None
+        with self.lock:
+            self._limpiar()
+            for p in self.lista:
+                if hmac.compare_digest(p["secreto"], secreto):
+                    if p["usuario"] is None:
+                        return ""
+                    self.lista.remove(p)
+                    return p["usuario"]
+        return None
+
+
+def es_de_casa(ip_texto: str) -> bool:
+    """Direcciones privadas (192.168…, 10…, 172.16-31…), de enlace local o de este mismo ordenador."""
+    try:
+        ip = ipaddress.ip_address(ip_texto)
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_private or ip.is_link_local
+
+
 def ruta_de_config(texto: str) -> Path:
     """Una carpeta de config.json: admite ~ y %VARIABLES%; si no es absoluta, va dentro de la carpeta de MiCine."""
     carpeta = Path(os.path.expandvars(os.path.expanduser(texto)))
@@ -546,7 +660,8 @@ def analizar(ruta: str) -> dict | None:
             titulo, anio = t, anio or a
     if titulo and " " not in titulo:
         titulo = re.sub(r"\s+", " ", RE_PEGADO.sub(" ", titulo)).strip()
-    return {"tipo": "pelicula", "titulo": titulo or base, "anio": anio, "temporada": None, "episodio": None, "calidad": q}
+    return {"tipo": "pelicula", "titulo": titulo or base, "anio": anio, "temporada": None, "episodio": None, "calidad": q,
+            "pista": pista_de_carpeta(titulo or base, carpetas)}
 
 
 def normalizar(texto: str) -> str:
@@ -554,6 +669,138 @@ def normalizar(texto: str) -> str:
     t = unicodedata.normalize("NFD", texto.lower())
     t = "".join(c for c in t if unicodedata.category(c) != "Mn")
     return re.sub(r"[^a-z0-9]+", " ", t).strip()
+
+
+# --- Cuál de los resultados de TMDB es de verdad la película ---
+# TMDB no siempre pone primero la que es: «madagascar 1» daba «Los Pingüinos de Madagascar», «shrek 4» un
+# corto y «gru» la de los Minions. Se puntúa cada resultado por el parecido del título, el número de la
+# saga, el año y lo conocida que es, y si hace falta se mira el orden de la colección.
+CRITERIO_TMDB = 2  # las búsquedas apuntadas con un criterio anterior se repiten
+RE_SAGA = re.compile(r"(?<![a-z0-9])(?:duolog[ií]a|trilog[ií]a|tetralog[ií]a|pentalog[ií]a|saga|colecci[oó]n|pack|"
+                     r"integral|completa)(?![a-z0-9])", re.I)
+RE_RANGO = re.compile(r"(?<![0-9])\d{1,2}(?:\s*(?:-|a|al|y|,)\s*\d{1,2})+(?![0-9])")
+ROMANOS = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8}
+ORDINALES = {"segunda": 2, "segundo": 2, "second": 2, "tercera": 3, "tercero": 3, "tercer": 3, "third": 3,
+             "cuarta": 4, "cuarto": 4, "fourth": 4, "quinta": 5, "quinto": 5, "fifth": 5}
+RANGO_TMDB = (0.25, 0.15, 0.1, 0.05, 0.05)
+
+
+def piezas(texto: str) -> tuple[list[str], set, int | None]:
+    """Palabras del título sin números de saga, esos números y el del final.
+    «Shrek tercero» → ([shrek], {3}, 3); «Shrek 4-D» → ([shrek], ∅, None): lo del 3D o 4-D no cuenta.
+    La primera palabra nunca es número de saga («300», «2 Fast 2 Furious», «V de Vendetta»)."""
+    palabras = normalizar(texto).split()
+    limpias, i = [], 0
+    while i < len(palabras):
+        p = palabras[i]
+        if re.fullmatch(r"[234]d", p):
+            i += 1
+        elif p in ("2", "3", "4") and i + 1 < len(palabras) and palabras[i + 1] == "d":
+            i += 2
+        else:
+            limpias.append(p)
+            i += 1
+    base, numeros, final = [], set(), None
+    for i, p in enumerate(limpias):
+        n = None
+        if i > 0:
+            if p.isdigit() and len(p) <= 2:
+                n = int(p)
+            else:
+                n = ROMANOS.get(p) or ORDINALES.get(p)
+        if n is None:
+            base.append(p)
+        else:
+            numeros.add(n)
+        if i == len(limpias) - 1:
+            final = n
+    return base, numeros, final
+
+
+def distancia(a: str, b: str) -> int:
+    """Levenshtein (los títulos son cortos)."""
+    a, b = a[:80], b[:80]
+    fila = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        anterior, fila[0] = fila[0], i
+        for j, y in enumerate(b, 1):
+            anterior, fila[j] = fila[j], min(fila[j] + 1, fila[j - 1] + 1, anterior + (x != y))
+    return fila[len(b)]
+
+
+def parecido(buscado: list[str], nombre: list[str]) -> float:
+    """De 0 a 1: palabras en común o letras casi iguales («spiderman» y «spider man»); si el nombre
+    empieza por lo buscado («gru» → «gru mi villano favorito») cuenta al menos 0,6."""
+    if not buscado or not nombre:
+        return 0.0
+    a, b = set(buscado), set(nombre)
+    s = 2 * len(a & b) / (len(a) + len(b))
+    x, y = "".join(buscado), "".join(nombre)
+    s = max(s, 1 - distancia(x, y) / max(len(x), len(y)))
+    if len(nombre) > len(buscado) and nombre[:len(buscado)] == buscado:
+        s = max(s, 0.6)
+    return s
+
+
+def pista_de_carpeta(titulo: str, carpetas: list[str]) -> str | None:
+    """El título más completo de la carpeta, si dice más que el del archivo: «Panda1BD1080» en «Duologia Kung
+    Fu Panda» → «kung fu panda»; «GruM1080» en «Gru, mi villano favorito» → «gru mi villano favorito»."""
+    if not carpetas:
+        return None
+    t, _ = limpiar(carpetas[-1])
+    t = RE_RANGO.sub(" ", RE_SAGA.sub(" ", t))
+    de_carpeta, _, _ = piezas(t)
+    del_archivo, _, _ = piezas(titulo)
+    if del_archivo and len(de_carpeta) > len(del_archivo) and set(del_archivo) <= set(de_carpeta):
+        return " ".join(de_carpeta)
+    return None
+
+
+def anio_resultado(r: dict) -> int | None:
+    return anio_de(r.get("release_date") if "release_date" in r else r.get("first_air_date"))
+
+
+def nombres_resultado(r: dict) -> list[str]:
+    return [n for n in (r.get("title"), r.get("name"), r.get("original_title"), r.get("original_name")) if isinstance(n, str)]
+
+
+def elegir_resultado(listas: list, titulo: str, anio: int | None, pista: str | None) -> list[tuple[dict, set]]:
+    """listas: [(peso, resultados)], la búsqueda principal con peso 1 y las de apoyo con menos.
+    Devuelve los resultados que pueden ser, del mejor al peor, con los números de saga de su título."""
+    buscado, numeros, final = piezas(titulo)
+    objetivos = [buscado] + ([piezas(pista)[0]] if pista else [])
+    rangos, vistos = {}, {}
+    for peso, resultados in listas:
+        for i, r in enumerate(resultados[:20]):
+            numero = r.get("id")
+            if not isinstance(numero, int) or isinstance(numero, bool) or numero <= 0:
+                continue
+            vistos.setdefault(numero, r)
+            rangos[numero] = max(rangos.get(numero, 0.0), peso * (RANGO_TMDB[i] if i < len(RANGO_TMDB) else 0.0))
+    puntuados = []
+    for numero, r in vistos.items():
+        semejanza, suyos = 0.0, set()
+        for nombre in nombres_resultado(r):
+            base, ns, _ = piezas(nombre)
+            suyos |= ns
+            semejanza = max([semejanza] + [parecido(o, base) for o in objetivos])
+        ra = anio_resultado(r)
+        if anio and ra and abs(ra - anio) >= 2 and semejanza < 0.8:
+            continue  # otro año y otro título: no es
+        votos = r.get("vote_count")
+        puntos = semejanza + rangos[numero] + 0.05 * math.log10(1 + (votos if isinstance(votos, (int, float)) and votos > 0 else 0))
+        if final is not None and final >= 2:
+            if final in suyos:
+                puntos += 0.6
+            elif suyos - numeros:
+                puntos -= 0.6
+        elif any(n >= 2 for n in suyos - numeros):
+            puntos -= 0.5  # buscaba la primera y esta es una continuación
+        if anio and ra:
+            puntos += 0.4 if ra == anio else 0.2 if abs(ra - anio) == 1 else -0.4
+        puntuados.append((puntos, len(puntuados), r, suyos))
+    puntuados.sort(key=lambda x: (-x[0], x[1]))
+    return [(r, suyos) for _, _, r, suyos in puntuados]
 
 
 def grupo_de(a: dict) -> str:
@@ -674,6 +921,8 @@ class Biblioteca:
                     "compat": "si" if ext in COMPATIBLES else "quizas" if ext in DEPENDE else "no",
                     "subtitulos": subtitulos,
                     "poster": poster,
+                    # Porcentaje si aún se está descargando (aún no se puede ver); None si está completo
+                    "descargando": porcentaje_descargado(ruta, info),
                 })
 
     def a_papelera(self, relativa: str) -> int:
@@ -712,6 +961,65 @@ CODIFICADORES = {
     "libx264": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
                 "-maxrate", "12M", "-bufsize", "16M", "-profile:v", "high", "-level", "4.1"],
 }
+
+
+def navegador_de_aplicacion() -> list[str] | None:
+    """Cómo abrir una ventana «de aplicación» (sin barra de direcciones) con Chrome o Edge, o None si no hay.
+    Devuelve la orden sin la dirección: se le añade «--app=<url>»."""
+    if sys.platform == "darwin":
+        for app in ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"):
+            if any((raiz / f"{app}.app").is_dir() for raiz in (Path("/Applications"), Path.home() / "Applications")):
+                return ["open", "-na", app, "--args"]
+        return None
+    if os.name == "nt":
+        orden = ["msedge.exe", "chrome.exe"]
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice") as clave:
+                if str(winreg.QueryValueEx(clave, "ProgId")[0]).lower().startswith("chromehtml"):
+                    orden.reverse()
+        except OSError:
+            pass
+        for exe in orden:
+            carpeta = Path("Microsoft/Edge/Application") if exe == "msedge.exe" else Path("Google/Chrome/Application")
+            for variable in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+                base = os.environ.get(variable)
+                if base and (Path(base) / carpeta / exe).is_file():
+                    return [str(Path(base) / carpeta / exe)]
+        return None
+    for exe in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"):
+        ruta = shutil.which(exe)
+        if ruta:
+            return [ruta]
+    return None
+
+
+def abrir_reproductor(url: str) -> None:
+    """«Ver películas»: MiCine en su propia ventana, como una aplicación (Chrome o Edge en modo aplicación,
+    con su perfil de siempre). Sin ninguno de los dos, en el navegador predeterminado. Cerrar la ventana
+    no apaga MiCine."""
+    orden = navegador_de_aplicacion()
+    if orden:
+        try:
+            subprocess.Popen(orden + [f"--app={url}", "--window-size=1280,780"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except OSError:
+            pass
+    webbrowser.open(url)
+
+
+def micine_en_marcha(puerto: int) -> bool:
+    """¿Ya hay un MiCine contestando en este ordenador, en ese puerto?"""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{puerto}/api/peliculas", timeout=2) as respuesta:
+            return respuesta.status == 200
+    except urllib.error.HTTPError as error:
+        error.close()
+        return error.code in (401, 403)  # contesta, aunque pida sesión
+    except (OSError, http.client.HTTPException):
+        return False
 
 
 def buscar_ffmpeg() -> tuple[str, str] | None:
@@ -819,7 +1127,8 @@ class Conversor:
             if len(self.procesos) >= CONVERSIONES_A_LA_VEZ:
                 raise ErrorPeticion("El ordenador ya está convirtiendo varias películas a la vez. Prueba en un momento.", 503)
         canales = next((a["canales"] for a in self.info(ruta)["audios"] if a["n"] == audio), 2)
-        args = [self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error"]
+        # +genpts: los AVI (XviD, DivX…) no traen la hora de cada fotograma y sin ella el MPEG-TS se rompe.
+        args = [self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-fflags", "+genpts"]
         if inicio > 0 and copiar_video:
             # La imagen copiada solo puede empezar en un fotograma clave: el sonido arranca ahí
             # también para que no haya segundos mudos. (FFmpeg busca un poco antes de lo pedido.)
@@ -1003,7 +1312,13 @@ class Tmdb:
         return obra if isinstance(obra, str) and RE_OBRA_TMDB.fullmatch(obra) else None
 
     def buscado(self, grupo: str) -> bool:
-        return isinstance(self.datos["busquedas"].get(grupo), dict) or isinstance(self.datos["manual"].get(grupo), str)
+        """Puesto a mano o ya buscado con el criterio de ahora (lo de antes se vuelve a buscar, pero mientras
+        tanto se sigue usando)."""
+        if isinstance(self.datos["manual"].get(grupo), str):
+            return True
+        busqueda = self.datos["busquedas"].get(grupo)
+        criterio = busqueda.get("criterio") if isinstance(busqueda, dict) else None
+        return isinstance(criterio, int) and criterio >= CRITERIO_TMDB
 
     def detalle(self, obra: str) -> dict | None:
         detalle = self.datos["obras"].get(obra)
@@ -1035,12 +1350,13 @@ class Tmdb:
             self.cola[tarea] = {"ruta": ruta}
             self.lock.notify_all()
 
-    def encolar_busqueda(self, grupo: str, tipo: str, titulo: str, anio: int | None, temporadas: set) -> None:
+    def encolar_busqueda(self, grupo: str, tipo: str, titulo: str, anio: int | None, temporadas: set,
+                         pista: str | None = None) -> None:
         tarea = ("buscar", grupo)
         if tarea in self.cola:
             self.cola[tarea]["temporadas"] |= temporadas
         else:
-            self.cola[tarea] = {"tipo": tipo, "titulo": titulo, "anio": anio, "temporadas": set(temporadas)}
+            self.cola[tarea] = {"tipo": tipo, "titulo": titulo, "anio": anio, "temporadas": set(temporadas), "pista": pista}
             self.lock.notify_all()
 
     def encolar_obra(self, obra: str, temporadas: set) -> None:
@@ -1111,9 +1427,9 @@ class Tmdb:
 
     def _hacer(self, tarea: tuple, datos: dict) -> None:
         if tarea[0] == "buscar":
-            obra = self._buscar(datos["tipo"], datos["titulo"], datos["anio"])
+            obra = self._buscar(datos["tipo"], datos["titulo"], datos["anio"], datos.get("pista"))
             with self.lock:
-                self.datos["busquedas"][tarea[1]] = {"obra": obra, "fecha": int(time.time())}
+                self.datos["busquedas"][tarea[1]] = {"obra": obra, "fecha": int(time.time()), "criterio": CRITERIO_TMDB}
                 self.sin_guardar = True
                 if obra:
                     detalle = self.detalle(obra)
@@ -1225,18 +1541,58 @@ class Tmdb:
         resultados = self._pedir(ruta, parametros).get("results")
         return [r for r in resultados if isinstance(r, dict)] if isinstance(resultados, list) else []
 
-    def _buscar(self, tipo: str, titulo: str, anio: int | None) -> str | None:
-        """La obra del primer resultado; si con el año no sale nada, se prueba sin él."""
-        if tipo == "pelicula":
-            ruta, campo_anio, prefijo = "/search/movie", "year", "movie"
-        else:
-            ruta, campo_anio, prefijo = "/search/tv", "first_air_date_year", "tv"
-        parametros = {"query": titulo, "include_adult": "false"}
+    def _consulta(self, ruta: str, campo_anio: str, texto: str, anio: int | None) -> list[dict]:
+        """Resultados de una búsqueda; si con el año no sale nada, se prueba sin él."""
+        parametros = {"query": texto, "include_adult": "false"}
         resultados = self._resultados(ruta, {**parametros, campo_anio: anio} if anio else parametros)
         if not resultados and anio:
             resultados = self._resultados(ruta, parametros)
-        numero = resultados[0].get("id") if resultados else None
-        return f"{prefijo}:{numero}" if isinstance(numero, int) and not isinstance(numero, bool) and numero > 0 else None
+        return resultados
+
+    def _buscar(self, tipo: str, titulo: str, anio: int | None, pista: str | None = None) -> str | None:
+        """La obra que de verdad es (ver elegir_resultado). Además del título tal cual se busca sin el número
+        de saga («madagascar 1» → «madagascar») y con el título de la carpeta, si dice más."""
+        pelicula = tipo == "pelicula"
+        if pelicula:
+            ruta, campo_anio, prefijo = "/search/movie", "year", "movie"
+        else:
+            ruta, campo_anio, prefijo = "/search/tv", "first_air_date_year", "tv"
+        listas = [(1.0, self._consulta(ruta, campo_anio, titulo, anio))]
+        base, _, final = piezas(titulo)
+        if final is not None and base:
+            listas.append((0.5, self._consulta(ruta, campo_anio, " ".join(base), anio)))
+        if pista:
+            listas.append((0.5, self._consulta(ruta, campo_anio, pista, anio)))
+        posibles = elegir_resultado(listas, titulo, anio, pista)
+        if not posibles:
+            return None
+        r, suyos = posibles[0]
+        if pelicula and final is not None and final >= 2 and final not in suyos:
+            # «shrek 4» es «Shrek, felices para siempre»: sin el 4 en el título, la cuarta de su colección
+            # (la de alguno de los primeros resultados: el primero puede ser un corto suelto, como «Shrek 4-D»)
+            for otro, _ in posibles[:3]:
+                parte = self._de_coleccion(otro, final)
+                if parte is not None:
+                    r = parte
+                    break
+        return f"{prefijo}:{r['id']}"
+
+    def _de_coleccion(self, r: dict, numero: int) -> dict | None:
+        """La película número «numero» (por fecha de estreno) de la colección a la que pertenece r."""
+        try:
+            coleccion = self._pedir(f"/movie/{r['id']}").get("belongs_to_collection")
+            if not isinstance(coleccion, dict) or not isinstance(coleccion.get("id"), int):
+                return None
+            partes = self._pedir(f"/collection/{coleccion['id']}").get("parts")
+        except ErrorTmdb as error:
+            if error.codigo == 404:
+                return None
+            raise
+        partes = sorted((p for p in partes or [] if isinstance(p, dict) and isinstance(p.get("id"), int)
+                         and not isinstance(p.get("id"), bool) and p["id"] > 0
+                         and isinstance(p.get("release_date"), str) and len(p["release_date"]) >= 4),
+                        key=lambda p: p["release_date"])
+        return partes[numero - 1] if len(partes) >= numero else None
 
     def _detalle(self, obra: str) -> dict:
         tipo, numero = obra.split(":")
@@ -1541,14 +1897,14 @@ class Catalogo:
                     anio = min(anios, key=lambda x: (-anios[x], x)) if anios else None
                 else:
                     anio = miembros[0][1]["anio"]
+                pista = next((a.get("pista") for _, a in miembros if a.get("pista")), None)
                 temporadas = {a["temporada"] for _, a in miembros if a["tipo"] == "episodio"}
                 obra = detalle = None
                 if con_clave:  # sin clave no se usa TMDB para nada: todo va por el nombre
                     obra = self.tmdb.obra_de(grupo)
-                    if obra is None:
-                        if not self.tmdb.buscado(grupo):
-                            self.tmdb.encolar_busqueda(grupo, "serie" if serie else "pelicula", titulo, anio, temporadas)
-                    else:
+                    if not self.tmdb.buscado(grupo):
+                        self.tmdb.encolar_busqueda(grupo, "serie" if serie else "pelicula", titulo, anio, temporadas, pista)
+                    if obra is not None:
                         detalle = self.tmdb.detalle(obra)
                         if detalle is None or "generos" not in detalle:
                             # Sin ficha, o con una de antes de MiCine 1.4 (sin géneros ni cartel)
@@ -1597,7 +1953,7 @@ class Catalogo:
             p.update(titulo=titulo, seccion=obra["seccion"], obra=obra_id, temporada=a["temporada"],
                      episodio=a["episodio"], nombre_episodio=nombre, version=a["calidad"], grupo=grupo,
                      _caratula=None)
-            if p["poster"] is None and self.caratulas:
+            if p["poster"] is None and self.caratulas and p.get("descargando") is None:  # a medio descargar: cuando termine
                 clave = clave_caratula(p["ruta"], p["tamano"])
                 if clave in hechas:
                     p["_caratula"] = (clave, hechas[clave])
@@ -1654,6 +2010,7 @@ class ServidorMiCine(ThreadingHTTPServer):
         self.catalogo = catalogo or Catalogo(biblioteca, Tmdb(clave_tmdb(config)),
                                              Caratulas(conversor, biblioteca) if conversor else None)
         self.limitador = Limitador()
+        self.vinculos = Vinculos()
         super().__init__(direccion, Manejador)
 
 
@@ -1664,6 +2021,7 @@ RUTAS = {
     ("POST", "/api/logout"): ("api_logout", False),
     ("POST", "/api/progreso"): ("api_progreso", False),
     ("POST", "/api/cuenta/contrasena"): ("api_mi_contrasena", False),
+    ("POST", "/api/vincular"): ("api_vincular", False),
     ("POST", "/api/peliculas/borrar"): ("api_borrar_pelicula", True),
     ("GET", "/api/identificar/buscar"): ("api_identificar_buscar", True),
     ("POST", "/api/identificar"): ("api_identificar", True),
@@ -1678,7 +2036,8 @@ RUTAS = {
 
 # Lo que puede pedir una app que no se sirve desde MiCine (la de la tele): solo funciona con
 # token, porque la galleta es SameSite=Strict y nunca se envía desde otro origen.
-RUTAS_APPS = {"/api/estado", "/api/login", "/api/logout", "/api/peliculas", "/api/info", "/api/progreso"}
+RUTAS_APPS = {"/api/estado", "/api/login", "/api/logout", "/api/peliculas", "/api/info", "/api/progreso",
+              "/api/vincular/pedir", "/api/vincular/estado", "/api/diag"}
 
 
 # Las añaden los túneles y proxys que corren en este mismo ordenador (Tailscale Funnel, Cloudflare
@@ -1740,6 +2099,8 @@ class Manejador(BaseHTTPRequestHandler):
                     return self.enviar_estatico(ruta[len("/static/"):])
                 if ruta == "/api/estado":
                     return self.api_estado()
+                if ruta == "/api/diag":
+                    return self.api_diag()
                 if ruta in DESCARGAS_APP:
                     return self.redirigir(DESCARGAS_APP[ruta])
                 if ruta.startswith("/media/"):
@@ -1757,6 +2118,10 @@ class Manejador(BaseHTTPRequestHandler):
                     return self.api_login()
                 if ruta == "/api/configurar":
                     return self.api_configurar()
+                if ruta == "/api/vincular/pedir":
+                    return self.api_vincular_pedir()
+                if ruta == "/api/vincular/estado":
+                    return self.api_vincular_estado()
 
             usuario = self.usuario_actual()
             if not usuario:
@@ -1948,6 +2313,13 @@ class Manejador(BaseHTTPRequestHandler):
     def servir_media(self, relativa: str) -> None:
         ruta = self.server.biblioteca.resolver(relativa)
         ext = ruta.suffix.lower() if ruta else ""
+        if ext in VIDEOS:
+            try:
+                descargando = porcentaje_descargado(ruta, ruta.stat())
+            except OSError:
+                descargando = None
+            if descargando is not None:
+                raise ErrorPeticion(aviso_descarga(descargando), 409)
         if ext in VIDEOS and ("convertir" in self.consulta or "subtitulo" in self.consulta):
             return self.servir_conversion(ruta)
         if ext in VIDEOS:
@@ -2026,6 +2398,42 @@ class Manejador(BaseHTTPRequestHandler):
         limitador.exito(ip)
         registrar(f"«{nombre}» ha entrado desde {ip}{' (app)' if datos.get('app') else ''}")
         self.responder_sesion(nombre, para_app=bool(datos.get("app")))
+
+    # --- teles sin teclado: vincular con un código ---
+
+    def api_vincular_pedir(self) -> None:
+        """La tele pide un código de 6 cifras para enseñarlo en pantalla."""
+        self.leer_cuerpo()
+        if not es_de_casa(self.client_address[0]) or self.por_tunel():
+            raise ErrorPeticion("Solo se puede vincular una tele desde la red de casa", 403)
+        self.enviar_json(self.server.vinculos.pedir(self.ip_cliente()))
+
+    def api_vincular_estado(self) -> None:
+        """La tele pregunta (cada pocos segundos) si alguien ha escrito ya su código."""
+        datos = self.leer_cuerpo()
+        usuario = self.server.vinculos.estado(str(datos.get("secreto", ""))[:100])
+        if usuario is None:
+            raise ErrorPeticion("El código ha caducado. Pide otro.", 404)
+        if usuario == "":
+            return self.enviar_json({"pendiente": True})
+        registrar(f"«{usuario}» ha vinculado una tele ({self.ip_cliente()})")
+        self.responder_sesion(usuario, para_app=True)
+
+    def api_vincular(self, usuario: str) -> None:
+        """Desde la web: «Vincular una tele» con el código que enseña la tele."""
+        datos = self.leer_cuerpo()
+        codigo = str(datos.get("codigo", "")).strip()[:20]
+        if self.server.vinculos.aprobar(codigo, usuario) is None:
+            raise ErrorPeticion("Ese código no existe o ha caducado. Mira el que sale ahora en la tele.", 404)
+        self.enviar_json({"ok": True})
+
+    def api_diag(self) -> None:
+        """Para averiguar qué le pasa a la app de una tele: con MICINE_DLNA_REGISTRO=1 se apunta en el registro
+        lo que cuente (sin eso, no se guarda nada)."""
+        if os.environ.get("MICINE_DLNA_REGISTRO") == "1" and es_de_casa(self.client_address[0]):
+            texto = (self.consulta.get("m") or [""])[0][:600].replace("\r", " ").replace("\n", " ")
+            registrar(f"app {self.client_address[0]}: {texto}")
+        self.enviar_bytes(b"", "text/plain", 204)
 
     # --- API con sesión ---
 
@@ -2237,13 +2645,18 @@ def main() -> int:
     parser.add_argument("--admin", action="store_true", help="crear un administrador o cambiar su contraseña")
     parser.add_argument("--puerto", type=int, help="puerto (por defecto, el de config.json)")
     parser.add_argument("--direccion", help="0.0.0.0 = toda la red de casa; 127.0.0.1 = solo este ordenador")
-    parser.add_argument("--sin-navegador", action="store_true", help="no abrir el navegador al arrancar")
+    parser.add_argument("--sin-navegador", action="store_true", help="no abrir el reproductor al arrancar")
+    parser.add_argument("--reproductor", action="store_true",
+                        help="abrir «Ver películas» en su ventana (si MiCine ya está en marcha, solo eso)")
     args = parser.parse_args()
 
     config = cargar_config()
     almacen = Almacen(config["dias_sesion"])
     if args.admin:
         return admin_por_consola(almacen)
+    if args.reproductor and micine_en_marcha(args.puerto or config["puerto"]):
+        abrir_reproductor(f"http://localhost:{args.puerto or config['puerto']}")
+        return 0
 
     otras = config.get("otras_carpetas") or []
     if not isinstance(otras, list) or not all(isinstance(x, str) for x in otras):
@@ -2275,12 +2688,15 @@ def main() -> int:
     print(f"  Identificar con TMDB:   {'sí' if tmdb.clave else 'no (falta la clave «tmdb» en config.json)'}")
     if not almacen.hay_usuarios():
         print(f"\n  Primera vez: abre http://localhost:{puerto} en ESTE ordenador para crear el administrador.")
-    print("\n  Deja esta ventana abierta. Para apagar MiCine, ciérrala o pulsa Ctrl+C.\n")
+    if sys.platform == "darwin" and args.reproductor:
+        print("\n  MiCine sigue funcionando aunque cierres esta ventana. Para apagarlo: «Parar MiCine.command».\n")
+    else:
+        print("\n  Deja esta ventana abierta. Para apagar MiCine, ciérrala o pulsa Ctrl+C.\n")
 
     # Al arrancar y cada 10 minutos: identificar lo nuevo y hacer las carátulas que falten.
     threading.Thread(target=revisar_cada_rato, args=(catalogo,), daemon=True).start()
-    if config.get("abrir_navegador") and not args.sin_navegador:
-        threading.Timer(1.0, webbrowser.open, [f"http://localhost:{puerto}"]).start()
+    if args.reproductor or (config.get("abrir_navegador") and not args.sin_navegador):
+        threading.Timer(1.0, abrir_reproductor, [f"http://localhost:{puerto}"]).start()
     try:
         servidor.serve_forever()
     except KeyboardInterrupt:

@@ -13,6 +13,10 @@
         android:title="Actualizar"
         app:showAsAction="ifRoom" />
     <item
+        android:id="@+id/accion_ajustes"
+        android:title="Ajustes"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/accion_tele"
         android:title="Instalar en la tele"
         app:showAsAction="never" />

@@ -134,8 +134,27 @@ $recursos = @(Get-ChildItem $web -Recurse -File | ForEach-Object {
 })
 $recursos += "/resource:$icono,MiCine.ico"
 
+# La app de las Samsung de 2011-2014 (Orsay.cs la sirve por el puerto 80): lo propio está en orsay\ y el
+# resto es la app de Tizen (tizen\app\js y css) tal cual. Recursos «orsay/<ruta con />».
+$orsay = Join-Path $proyecto 'orsay'
+$tizen = Join-Path $proyecto 'tizen\app'
+$deOrsay = @{}
+if (Test-Path $orsay) {
+    Get-ChildItem $orsay -Recurse -File | ForEach-Object {
+        $relativa = $_.FullName.Substring($orsay.Length + 1).Replace('\', '/')
+        $deOrsay[$relativa] = $_.FullName
+    }
+    foreach ($carpeta in 'js', 'css') {
+        Get-ChildItem (Join-Path $tizen $carpeta) -File | ForEach-Object {
+            $relativa = "$carpeta/$($_.Name)"
+            if (-not $deOrsay.ContainsKey($relativa)) { $deOrsay[$relativa] = $_.FullName }
+        }
+    }
+    foreach ($kv in $deOrsay.GetEnumerator()) { $recursos += "/resource:$($kv.Value),orsay/$($kv.Key)" }
+}
+
 $refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll',
-          'System.Web.Extensions.dll', 'System.Security.dll', 'System.Xml.dll') | ForEach-Object { "/reference:$_" }
+          'System.Web.Extensions.dll', 'System.Security.dll', 'System.Xml.dll', 'System.IO.Compression.dll') | ForEach-Object { "/reference:$_" }
 
 $manifiesto = Join-Path $raiz 'MiCine.manifest'
 $salida = Join-Path $proyecto 'MiCine.exe'

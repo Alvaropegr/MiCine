@@ -4,6 +4,9 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -120,12 +123,27 @@ fun formatoTiempo(milisegundos: Long): String {
     return if (horas > 0) "%d:%02d:%02d".format(horas, minutos, segundos) else "%d:%02d".format(minutos, segundos)
 }
 
-/** Fire TV y demás teles: se manejan con el mando a distancia, sin pantalla táctil. */
-fun esTele(context: Context): Boolean {
+/** Fire TV y demás teles: se manejan con el mando a distancia, sin pantalla táctil. No cambia: se mira una vez. */
+fun esTele(context: Context): Boolean = teleCalculada ?: run {
     val modo = (context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType
-    return modo == Configuration.UI_MODE_TYPE_TELEVISION ||
-        !context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    (modo == Configuration.UI_MODE_TYPE_TELEVISION ||
+        !context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)).also { teleCalculada = it }
 }
+
+@Volatile private var teleCalculada: Boolean? = null
+
+/**
+ * Las descargas (para ver sin conexión) son cosa del móvil y la tablet: la tele está siempre en casa, junto a
+ * MiCine, así que en ella no se ofrecen.
+ */
+fun descargasPermitidas(context: Context): Boolean = !esTele(context)
+
+/** En los textos de las descargas: «el móvil» o, en pantallas grandes, «la tablet». */
+fun elAparato(context: Context): String =
+    if (context.resources.configuration.smallestScreenWidthDp >= 600) "la tablet" else "el móvil"
+
+/** «del móvil» o «de la tablet». */
+fun delAparato(context: Context): String = elAparato(context).let { if (it == "el móvil") "del móvil" else "de $it" }
 
 fun Context.dp(valor: Int): Int = (valor * resources.displayMetrics.density).roundToInt()
 
@@ -134,7 +152,8 @@ const val DESCARGA_FIRE_TV = "https://github.com/Alvaropegr/MiCine/releases/late
 
 /** Usuario, servidor y token guardados en el móvil. */
 class Sesion(context: Context) {
-    private val prefs = context.getSharedPreferences("sesion", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences("sesion", Context.MODE_PRIVATE)
 
     var servidor: String?
         get() = prefs.getString("servidor", null)
@@ -148,10 +167,24 @@ class Sesion(context: Context) {
 
     val iniciada: Boolean get() = servidor != null && token != null
 
-    fun api() = Api(servidor ?: "", token)
+    /** Si MiCine deja de contestar, esta Api lo busca en la red de casa y guarda aquí su dirección nueva. */
+    fun api() = Api(servidor ?: "", token, this)
 
     /** Se olvida el token; el servidor y el usuario se quedan para rellenar el formulario. */
     fun cerrar() = prefs.edit { remove("token") }
+
+    /**
+     * MiCine ha cambiado de dirección (el router le ha dado otra al ordenador): se guarda la nueva si seguía
+     * guardada la de antes. El token sigue valiendo: es el mismo servidor.
+     */
+    fun mudarServidor(anterior: String, nueva: String) {
+        if (Api.normalizarServidor(servidor.orEmpty()) == anterior) servidor = nueva
+    }
+
+    /** Aviso corto por encima de cualquier pantalla (también del reproductor); vale desde cualquier hilo. */
+    fun avisar(texto: String) {
+        Handler(Looper.getMainLooper()).post { Toast.makeText(app, texto, Toast.LENGTH_LONG).show() }
+    }
 }
 
 /** Por dónde va cada película en este móvil (sirve también sin conexión). */
@@ -192,9 +225,52 @@ suspend fun cargarCatalogo(sesion: Sesion, progresoLocal: ProgresoLocal): Catalo
 
 class ErrorApi(mensaje: String, val codigo: Int = 0) : Exception(mensaje)
 
-/** Conversación con el servidor MiCine del ordenador. */
-class Api(servidor: String, private val token: String? = null) {
-    val base: String = normalizarServidor(servidor)
+/**
+ * Lo que dice MiCine antes de descargar ([Api.planDescarga]). [estado]: «original» (se baja el archivo tal cual),
+ * «comprimir» (conviene una copia a 1080p; [estimado] es lo que ocupará), «preparando» (MiCine la está haciendo:
+ * [progreso] de 0 a 1, [faltan] segundos y [delante] copias antes en la cola) o «lista» ([tamano] de la copia).
+ */
+data class PlanDescarga(
+    val estado: String,
+    val progreso: Float = 0f,
+    val faltan: Long? = null,
+    val delante: Int = 0,
+    val tamano: Long = 0,
+    val estimado: Long = 0,
+    val aviso: String? = null,
+) {
+    val ligera: Boolean get() = estado != ORIGINAL
+
+    companion object {
+        const val ORIGINAL = "original"
+        const val COMPRIMIR = "comprimir"
+        const val PREPARANDO = "preparando"
+        const val LISTA = "lista"
+
+        fun desdeJson(o: JSONObject) = PlanDescarga(
+            estado = o.optString("estado", ORIGINAL),
+            progreso = o.optDouble("progreso", 0.0).toFloat(),
+            faltan = if (o.has("faltan")) o.optLong("faltan") else null,
+            delante = o.optInt("delante"),
+            tamano = o.optLong("tamano"),
+            estimado = o.optLong("estimado"),
+            aviso = o.textoONulo("aviso")?.takeIf { it.isNotEmpty() },
+        )
+    }
+}
+
+/** No se llegó ni a conectar con MiCine (apagado, otra red… o ha cambiado de dirección). */
+private class SinConexion : Exception()
+
+/**
+ * Conversación con el servidor MiCine del ordenador. Con [sesion], si MiCine no contesta en su dirección
+ * y es una de casa, se busca en la red ([Reencuentro]) y, si aparece, la petición se repite allí.
+ */
+class Api(servidor: String, private val token: String? = null, private val sesion: Sesion? = null) {
+    /** Cambia si MiCine aparece en otra dirección; las direcciones de vídeos y carátulas se hacen con la nueva. */
+    @Volatile
+    var base: String = normalizarServidor(servidor)
+        private set
 
     fun absoluta(url: String): String = if (url.startsWith("http")) url else base + url
 
@@ -215,37 +291,80 @@ class Api(servidor: String, private val token: String? = null) {
         peticion("POST", "/api/logout", JSONObject())
     }
 
+    /**
+     * Antes de descargar: ¿se baja el original o una copia más ligera que MiCine prepara (1080p)? Con [empezar],
+     * MiCine se pone a prepararla si hace falta. Un MiCine antiguo no sabe hacerlo: se baja el original.
+     */
+    suspend fun planDescarga(ruta: String, empezar: Boolean): PlanDescarga = try {
+        PlanDescarga.desdeJson(peticion("POST", "/api/descarga", JSONObject().put("ruta", ruta).put("empezar", empezar)))
+    } catch (e: ErrorApi) {
+        if (e.codigo == 404 && e.message == "No encontrado") PlanDescarga(PlanDescarga.ORIGINAL) else throw e
+    }
+
+    /** Ya no hace falta la copia (se canceló la descarga). */
+    suspend fun cancelarPreparacion(ruta: String) {
+        peticion("POST", "/api/descarga", JSONObject().put("ruta", ruta).put("cancelar", true))
+    }
+
+    /**
+     * Sin conexión con la dirección guardada, primero se busca MiCine en la red de casa (por si el ordenador
+     * ha cambiado de dirección) y, si aparece, se repite la petición allí sin que se note.
+     */
     private suspend fun peticion(metodo: String, ruta: String, cuerpo: JSONObject? = null): JSONObject =
         withContext(Dispatchers.IO) {
-            val conexion = try {
-                URL(base + ruta).openConnection() as HttpURLConnection
-            } catch (e: IOException) {
-                throw ErrorApi("La dirección de MiCine no es válida")
-            }
             try {
-                conexion.requestMethod = metodo
-                conexion.connectTimeout = 6000
-                conexion.readTimeout = 30000
-                conexion.setRequestProperty("Accept", "application/json")
-                token?.let { conexion.setRequestProperty("Authorization", "Bearer $it") }
-                if (cuerpo != null) {
-                    conexion.doOutput = true
-                    conexion.setRequestProperty("Content-Type", "application/json")
-                    conexion.setRequestProperty("X-MiCine", "1")
-                    conexion.outputStream.use { it.write(cuerpo.toString().toByteArray()) }
+                pedir(metodo, ruta, cuerpo)
+            } catch (e: SinConexion) {
+                val nueva = sesion?.let { Reencuentro.buscar(base, it) } ?: throw errorSinConexion()
+                base = nueva
+                try {
+                    pedir(metodo, ruta, cuerpo)
+                } catch (e: SinConexion) {
+                    throw errorSinConexion()
                 }
-                val codigo = conexion.responseCode
-                val flujo = if (codigo < 400) conexion.inputStream else conexion.errorStream
-                val texto = flujo?.bufferedReader()?.use { it.readText() }.orEmpty()
-                val json = runCatching { JSONObject(texto) }.getOrElse { JSONObject() }
-                if (codigo >= 400) throw ErrorApi(json.optString("error").ifEmpty { "Error $codigo del servidor" }, codigo)
-                json
-            } catch (e: IOException) {
-                throw ErrorApi("No se puede conectar con MiCine ($base). ¿Está encendido el ordenador y estás en la misma red?")
-            } finally {
-                conexion.disconnect()
             }
         }
+
+    private fun errorSinConexion() =
+        ErrorApi("No se puede conectar con MiCine ($base). ¿Está encendido el ordenador y estás en la misma red?")
+
+    /** Una petición tal cual a [base]. Lanza [SinConexion] si no se llega a conectar. */
+    private fun pedir(metodo: String, ruta: String, cuerpo: JSONObject?): JSONObject {
+        val conexion = try {
+            URL(base + ruta).openConnection() as HttpURLConnection
+        } catch (e: IOException) {
+            throw ErrorApi("La dirección de MiCine no es válida")
+        }
+        try {
+            conexion.requestMethod = metodo
+            conexion.connectTimeout = 6000
+            conexion.readTimeout = 30000
+            conexion.setRequestProperty("Accept", "application/json")
+            token?.let { conexion.setRequestProperty("Authorization", "Bearer $it") }
+            if (cuerpo != null) {
+                conexion.doOutput = true
+                conexion.setRequestProperty("Content-Type", "application/json")
+                conexion.setRequestProperty("X-MiCine", "1")
+            }
+            try {
+                conexion.connect()
+            } catch (e: IOException) {
+                throw SinConexion()
+            }
+            if (cuerpo != null) conexion.outputStream.use { it.write(cuerpo.toString().toByteArray()) }
+            val codigo = conexion.responseCode
+            val flujo = if (codigo < 400) conexion.inputStream else conexion.errorStream
+            val texto = flujo?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = runCatching { JSONObject(texto) }.getOrElse { JSONObject() }
+            if (codigo >= 400) throw ErrorApi(json.optString("error").ifEmpty { "Error $codigo del servidor" }, codigo)
+            return json
+        } catch (e: IOException) {
+            // Conectó pero la respuesta se cortó o tardó demasiado: MiCine está ahí, no hay que buscarlo.
+            throw errorSinConexion()
+        } finally {
+            conexion.disconnect()
+        }
+    }
 
     companion object {
         /** "192.168.1.50" → "http://192.168.1.50:8080" */

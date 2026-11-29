@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta http-equiv="content-type" content="text/html; charset=utf-8">
+<title>MiCine</title>
+<link rel="stylesheet" href="css/tele.css">
+<link rel="stylesheet" href="css/orsay.css">
+<!-- Los pone la tele (Samsung de 2011-2014): teclas del mando, avisos de volumen y salir de la app. -->
+<script type="text/javascript" src="$MANAGER_WIDGET/Common/API/Widget.js"></script>
+<script type="text/javascript" src="$MANAGER_WIDGET/Common/API/TVKeyValue.js"></script>
+<script type="text/javascript" src="$MANAGER_WIDGET/Common/API/Plugin.js"></script>
+</head>
+<body>
+<!-- Reproductores de la tele: el de ahora (SEF) y el de siempre (por si el otro no está). -->
+<object id="pluginObjectNNavi" border="0" classid="clsid:SAMSUNG-INFOLINK-NNAVI" style="position:absolute;width:0;height:0;"></object>
+<object id="pluginSef" border="0" classid="clsid:SAMSUNG-INFOLINK-SEF" style="position:absolute;width:0;height:0;"></object>
+<object id="pluginPlayer" border="0" classid="clsid:SAMSUNG-INFOLINK-PLAYER" style="position:absolute;left:0;top:0;width:960px;height:540px;z-index:-1;"></object>
+<!-- Estas teles mandan las teclas del mando al elemento con el foco: este enlace lo tiene siempre. -->
+<a href="javascript:void(0);" id="ancla" style="position:absolute;width:0;height:0;"></a>
+<div id="raiz"></div>
+<script type="text/javascript" src="js/servidor.js"></script>
+<script type="text/javascript" src="js/base.js"></script>
+<script type="text/javascript" src="js/motor.js"></script>
+<script type="text/javascript" src="js/pantallas.js"></script>
+<script type="text/javascript" src="js/catalogo.js"></script>
+<script type="text/javascript" src="js/serie.js"></script>
+<script type="text/javascript" src="js/reproductor.js"></script>
+<script type="text/javascript" src="js/orsay.js"></script>
+<script type="text/javascript" src="js/app.js"></script>
+</body>
+</html>

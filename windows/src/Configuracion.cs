@@ -102,6 +102,12 @@ namespace MiCine
         /// <summary>Clave de themoviedb.org para identificar películas y series ("" si no hay).</summary>
         public string Tmdb { get { var s = Valores.Obtener("tmdb", "") as string; return s == null ? "" : s.Trim(); } }
 
+        /// <summary>
+        /// Subtítulos de opensubtitles.com: {clave, usuario, contrasena (cifrada para este usuario de Windows),
+        /// que: "anime" | "todo" | "no"}. Vacío si no se ha configurado.
+        /// </summary>
+        public Objeto OpenSubtitles { get { return Valores.ObjetoDe("opensubtitles") ?? new Objeto(); } }
+
         public string CarpetaPeliculasTexto
         {
             get

@@ -76,7 +76,7 @@ namespace MiCine
         // ── procesos ─────────────────────────────────────────────────────
 
         /// <summary>Argumentos de línea de órdenes con las comillas que espera un programa de Windows.</summary>
-        static string Citar(string a)
+        public static string Citar(string a)
         {
             if (a.Length > 0 && a.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) return a;
             var sb = new StringBuilder("\"");
@@ -249,6 +249,8 @@ namespace MiCine
                     {
                         { "codec", codec }, { "ancho", Entero(s, "width") }, { "alto", Entero(s, "height") },
                         { "bits", Texto(s, "pix_fmt").Contains("10") ? 10L : 8L },
+                        // Para las copias de descarga: HDR (smpte2084, arib-std-b67) y entrelazado (tt, bb…).
+                        { "transferencia", Texto(s, "color_transfer") }, { "campo", Texto(s, "field_order") },
                     };
                 }
                 else if (tipo == "audio")
@@ -256,6 +258,7 @@ namespace MiCine
                     audios.Add(new Objeto
                     {
                         { "n", (long)audios.Count }, { "codec", codec }, { "canales", Entero(s, "channels") },
+                        { "bitrate", (long)Decimal(s, "bit_rate") },
                         { "idioma", idioma }, { "titulo", titulo }, { "defecto", Entero(marcas, "default") != 0 },
                     });
                 }
@@ -314,7 +317,8 @@ namespace MiCine
             foreach (Objeto a in (List<object>)Info(ruta)["audios"])
                 if (Entero(a, "n") == audio) canales = Entero(a, "canales");
 
-            var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error" };
+            // +genpts: los AVI (XviD, DivX…) no traen la hora de cada fotograma y sin ella el MPEG-TS se rompe.
+            var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error", "-fflags", "+genpts" };
             if (inicio > 0 && copiarVideo)
             {
                 // La imagen copiada solo puede empezar en un fotograma clave: el sonido arranca ahí

@@ -16,9 +16,12 @@ function calidad(v) {
   return v.version ? CALIDADES[v.version] || 0 : 2;
 }
 
-/** De mejor a peor: 4K, 1080p (o sin indicar) y 720p; a igual calidad, el archivo más grande. */
+/** De mejor a peor: primero lo que ya se puede ver (no a medio descargar); luego 4K, 1080p (o sin indicar)
+    y 720p; a igual calidad, el archivo más grande. */
 function ordenarVersiones(lista) {
-  return lista.sort(function (a, b) { return calidad(b) - calidad(a) || (b.tamano || 0) - (a.tamano || 0); });
+  return lista.sort(function (a, b) {
+    return (a.descargando != null) - (b.descargando != null) || calidad(b) - calidad(a) || (b.tamano || 0) - (a.tamano || 0);
+  });
 }
 
 /** La versión vista más recientemente, o null si no se ha empezado ninguna. */
@@ -37,7 +40,9 @@ function versionPorDefecto(versiones, preferida) {
   var u = ultimaVista(versiones);
   if (u && enCurso(u)) return u;
   if (preferida) {
-    for (var i = 0; i < versiones.length; i++) if (versiones[i].version === preferida) return versiones[i];
+    for (var i = 0; i < versiones.length; i++) {
+      if (versiones[i].version === preferida && versiones[i].descargando == null) return versiones[i];
+    }
   }
   return versiones[0];
 }
@@ -234,6 +239,7 @@ MC.elementoObra = function (o) {
     var e = MC.estado(o.versiones);
     if (e.enCurso) d.pct = porcentaje(e.video);
     else if (e.vista) d.vista = true;
+    d.descarga = MC.textoDescarga(o.versiones[0]); // la primera solo está a medias si lo están todas
   }
   return { clave: 'obra:' + o.id, obra: o, d: d };
 };
@@ -276,6 +282,27 @@ MC.reproducirElemento = function (el, volver) {
     var obj = el.objetivo || MC.objetivoSerie(o);
     return MC.reproducir(obj.video, obj.modo === 'seguir', volver);
   }
+  if (!el.video && o.versiones.length > 1) return MC.elegirArchivo(o, volver);
   var v = el.video || versionPorDefecto(o.versiones);
   MC.reproducir(v, enCurso(v), volver);
+};
+
+/** Película con varios archivos (otra calidad, otra copia…): pregunta cuál poner. Sale cada uno con su
+    calidad, formato y tamaño, y si está a medias, vista o aún descargándose (ese no se puede poner). */
+MC.elegirArchivo = function (o, volver) {
+  var versiones = o.versiones, opciones = [], foco = 0, u = ultimaVista(versiones);
+  for (var i = 0; i < versiones.length; i++) {
+    var v = versiones[i];
+    if (u === v && enCurso(v)) foco = i;
+    opciones.push(MC.nombreVersion(v) + (v.descargando != null ? '  ·  descargando ' + v.descargando + ' %'
+      : enCurso(v) ? '  ·  a medias' : vista(v) ? '  ·  vista' : ''));
+  }
+  MC.elegir('¿Qué archivo quieres ver?', opciones, foco, function (n) {
+    MC.reproducir(versiones[n], enCurso(versiones[n]), volver);
+  }, true);
+};
+
+/** «Descargando 35 %» si el vídeo aún se está bajando; si no, null. */
+MC.textoDescarga = function (v) {
+  return v && v.descargando != null ? 'Descargando ' + v.descargando + ' %' : null;
 };

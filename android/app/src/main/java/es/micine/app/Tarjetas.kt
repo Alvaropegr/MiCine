@@ -68,6 +68,8 @@ class CeldaTarjeta(vista: View, private val manejo: ManejoTarjetas) : RecyclerVi
     private val titulo: TextView = vista.findViewById(R.id.titulo)
     private val meta: TextView = vista.findViewById(R.id.meta)
 
+    private val conDescargas = descargasPermitidas(vista.context)
+
     init {
         tarjeta.setOnFocusChangeListener { _, foco -> resaltarTarjeta(tarjeta, foco, animar = true) }
     }
@@ -91,9 +93,9 @@ class CeldaTarjeta(vista: View, private val manejo: ManejoTarjetas) : RecyclerVi
     }
 
     fun pintarDescarga(t: Tarjeta) {
-        // Las series se descargan episodio a episodio, desde su ficha.
-        botonDescarga.isVisible = t.versiones.isNotEmpty()
-        if (t.versiones.isEmpty()) return
+        // Las series se descargan episodio a episodio, desde su ficha. En la tele no se descarga.
+        botonDescarga.isVisible = conDescargas && t.versiones.isNotEmpty()
+        if (!botonDescarga.isVisible) return
         val info = manejo.infoDescarga(t)
         val completa = info?.estado == EstadoDescarga.COMPLETA
         iconoDescarga.isVisible = info?.activa != true
@@ -105,6 +107,7 @@ class CeldaTarjeta(vista: View, private val manejo: ManejoTarjetas) : RecyclerVi
         if (info?.activa == true) progresoDescarga.setProgressCompat((info.fraccion * 100).toInt(), true)
         botonDescarga.contentDescription = when {
             completa -> "Descargada"
+            info?.estado == EstadoDescarga.PREPARANDO -> "MiCine la está preparando; toca para cancelar"
             info?.activa == true -> "Descargando; toca para cancelar"
             else -> "Descargar para ver sin conexión"
         }
@@ -215,6 +218,8 @@ class AdaptadorCatalogo(private val manejo: ManejoTarjetas, private val anchoFil
     fun refrescarDescargas() = notifyItemRangeChanged(0, itemCount, AdaptadorFila.CAMBIO_DESCARGA)
 
     fun ocupaTodoElAncho(posicion: Int): Boolean = lista.getOrNull(posicion) !is ElementoTarjeta
+
+    fun elemento(posicion: Int): Elemento? = lista.getOrNull(posicion)
 
     override fun getItemCount() = lista.size
 

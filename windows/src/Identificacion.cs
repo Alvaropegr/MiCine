@@ -20,7 +20,7 @@ namespace MiCine
         };
         const int CADA_CUANTO = 10 * 60 * 1000;
 
-        sealed class Busqueda { public string Grupo, Titulo; public bool Serie; public int? Anio; }
+        sealed class Busqueda { public string Grupo, Titulo, Pista; public bool Serie; public int? Anio; }
 
         readonly string archivo, carpetaCarteles;
         readonly Func<List<Objeto>> listar;
@@ -192,6 +192,18 @@ namespace MiCine
         }
 
         /// <summary>
+        /// Puesto a mano o ya buscado con el criterio de ahora: lo buscado con uno anterior se vuelve a buscar
+        /// (mientras tanto se sigue usando lo que había). Con el cerrojo cogido.
+        /// </summary>
+        bool Buscado(string grupo)
+        {
+            if (Manual[grupo] is string) return true;
+            var b = Busquedas.ObjetoDe(grupo);
+            object criterio = b != null ? b["criterio"] : null;
+            return criterio is long && (long)criterio >= Tmdb.CRITERIO;
+        }
+
+        /// <summary>
         /// Añade a cada vídeo su sección, obra, temporada, episodio, versión y grupo, y le pone un título
         /// legible; devuelve las obras (sin carátula: la pone quien conoce los enlaces) y las secciones.
         /// También anota lo que falta por buscar en TMDB para el trabajador.
@@ -209,6 +221,7 @@ namespace MiCine
                 analizadas.Add(new KeyValuePair<Objeto, Analisis>(p, a));
                 string g = Nombres.Grupo(a);
                 if (!porGrupo.ContainsKey(g)) porGrupo[g] = new Busqueda { Grupo = g, Titulo = a.Titulo, Serie = a.EsEpisodio, Anio = a.Anio };
+                if (porGrupo[g].Pista == null) porGrupo[g].Pista = a.Pista;
                 if (a.EsEpisodio)
                 {
                     List<int?> l;
@@ -234,7 +247,7 @@ namespace MiCine
                     string g = Nombres.Grupo(a);
                     string id = ObraDe(g);
                     Objeto info = id != null ? Obras.ObjetoDe(id) : null;
-                    if (conClave && id == null && Manual[g] == null && Busquedas[g] == null) buscar[g] = porGrupo[g];
+                    if (conClave && !Buscado(g)) buscar[g] = porGrupo[g];
                     // Sin ficha, o con una de antes de MiCine 1.4 (sin géneros ni cartel): se pide a TMDB
                     if (id != null && (info == null || !info.Contiene("generos")) && !detallesFallidos.Contains(id)) detalles.Add(id);
                     string seccion;
@@ -405,20 +418,17 @@ namespace MiCine
             }
             if (b != null)
             {
-                List<Objeto> r;
-                try { r = cliente.Buscar(b.Serie, b.Titulo, b.Anio); }
+                string obra;
+                try { obra = cliente.Identificar(b.Serie, b.Titulo, b.Anio, b.Pista); }
                 catch (ErrorTmdb e)
                 {
                     // Un 4xx que no sea clave ni límite: se da por no encontrado
                     if (e.Codigo < 400 || e.Codigo >= 500 || e.Codigo == 401 || e.Codigo == 429) throw;
-                    r = new List<Objeto>();
+                    obra = null;
                 }
-                string obra = null;
-                if (r.Count > 0 && Py.EsNumero(r[0]["id"]))
-                    obra = (b.Serie ? "tv:" : "movie:") + ((long)Py.ANumero(r[0]["id"])).ToString(Py.Inv);
                 lock (cerrojo)
                 {
-                    Busquedas[b.Grupo] = new Objeto { { "obra", obra }, { "fecha", Py.AhoraEntero() } };
+                    Busquedas[b.Grupo] = new Objeto { { "obra", obra }, { "fecha", Py.AhoraEntero() }, { "criterio", (long)Tmdb.CRITERIO } };
                     busquedasPendientes.Remove(b.Grupo);
                     if (obra != null && Obras.ObjetoDe(obra) == null) detallesPendientes.Add(obra);
                 }

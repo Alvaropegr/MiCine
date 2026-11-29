@@ -116,7 +116,7 @@ namespace MiCine
             {
                 foreach (var p in peliculas)
                 {
-                    if (p["poster"] != null) continue;
+                    if (p["poster"] != null || p["descargando"] != null) continue; // a medio descargar: cuando termine
                     string clave = Clave(p);
                     if (hechas.Contains(clave) || fallidas.Contains(clave) || encoladas.Contains(clave)) continue;
                     encoladas.Add(clave);

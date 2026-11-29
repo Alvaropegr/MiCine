@@ -80,7 +80,8 @@ class LoginActivity : AppCompatActivity() {
         entrar.text = "Entrando…"
         lifecycleScope.launch {
             try {
-                val api = Api(direccion)
+                // Si no contesta en esa dirección y es de casa, se busca MiCine en la red (puede haber cambiado).
+                val api = Api(direccion, sesion = sesion)
                 val (token, nombreReal) = api.login(nombre, clave)
                 sesion.servidor = api.base
                 sesion.usuario = nombreReal

@@ -14,14 +14,30 @@ var ESPERA_OCULTAR = 5000;
 var AVISO_SIGUIENTE = 25;    // segundos antes del final en que se ofrece el siguiente episodio
 var CUENTA_SIGUIENTE = 10;   // segundos hasta que empieza solo
 
-// Lo que reproducen sin ayuda las Samsung con Tizen y los navegadores (nombres de FFmpeg).
-var VIDEO_TELE = ['h264', 'hevc', 'mpeg4', 'mpeg2video', 'mpeg1video', 'vc1', 'wmv3', 'vp8', 'vp9', 'av1', 'msmpeg4v3', 'h263'];
+// Lo que la tele pone sin ayuda (nombres de FFmpeg). Se va a lo seguro: si algo falla, la tele tarda mucho
+// en darse cuenta, así que lo dudoso (AVI, XviD/DivX, WMV, H.264 de 10 bits…) se convierte desde el principio,
+// que con la tarjeta gráfica del ordenador es casi instantáneo.
+var CONTENEDORES_TELE = ['mkv', 'mp4', 'm4v', 'mov', 'webm', 'ts', 'm2ts', 'mts'];
+var VIDEO_TELE = ['h264', 'hevc', 'mpeg2video', 'vp8', 'vp9', 'av1'];
+// Lo que se puede pasar tal cual (sin convertir la imagen) a MPEG-TS, que es lo que manda MiCine a la tele.
+var VIDEO_COPIA_TELE = ['h264', 'hevc', 'mpeg2video'];
+var MAX_ANCHO_TELE = 4096;
 var AUDIO_TELE = ['aac', 'ac3', 'eac3', 'mp3', 'mp2', 'pcm_s16le', 'pcm_s24le'];
+// Lo único que la tele puede pasar en 5.1 a una barra de sonido (HDMI ARC u óptico). El resto de sonidos
+// de más de dos canales (AAC, DTS, FLAC…) los deja en estéreo, así que MiCine los convierte a Dolby Digital 5.1.
+var AUDIO_TELE_MULTICANAL = ['ac3', 'eac3'];
 var VIDEO_NAVEGADOR = ['h264', 'vp8', 'vp9', 'av1'];
+// Si la tele no ha empezado a reproducir en este tiempo, se da por fallido y se prueba lo siguiente.
+var ESPERA_DIRECTO = 25000;
+var ESPERA_CONVERTIDO = 60000;
 var AUDIO_NAVEGADOR = ['aac', 'mp3', 'opus', 'vorbis', 'flac'];
 
 MC.reproducir = function (peli, reanudar, volverA) {
   if (!peli) return;
+  if (peli.descargando != null) {
+    return MC.dialogo('Aún se está descargando', 'Lleva el ' + peli.descargando + ' %. Podrás verla cuando termine.',
+      [{ texto: 'Vale' }]);
+  }
   MC.mostrar(new PantallaReproductor(peli, reanudar && peli.progreso ? Math.max(0, peli.progreso.t - 3) : 0, volverA));
 };
 
@@ -50,6 +66,7 @@ function PantallaReproductor(peli, inicio, volverA) {
 
   this.capa = MC.h('div', { class: 'capa-video' });
   this.subs = MC.h('div', { class: 'subtitulos' });
+  MC.pintarEstiloSubs(this.subs, MC.estiloSubs());
   this.cargandoTexto = MC.h('div', { class: 'cargando-texto' });
   this.cargando = MC.h('div', { class: 'cargando visible' }, MC.h('div', { class: 'rueda' }), this.cargandoTexto);
   this.centro = MC.h('div', { class: 'aviso-centro' });
@@ -109,6 +126,7 @@ PantallaReproductor.prototype.entrarPantalla = function () {
       yo.guardar(true);
       yo.reanudarEn = yo.tiempo();
       yo.listo = false;
+      clearTimeout(yo.tArranque);
       yo.motor.cerrar();
     } else if (yo.reanudarEn !== undefined) {
       yo.abrir(yo.reanudarEn);
@@ -131,6 +149,7 @@ PantallaReproductor.prototype.entrarPantalla = function () {
 
 PantallaReproductor.prototype.salirPantalla = function () {
   clearInterval(this.reloj);
+  clearTimeout(this.tArranque);
   clearTimeout(this.tOcultar);
   clearTimeout(this.tSalto);
   clearTimeout(this.tSub);
@@ -152,19 +171,39 @@ PantallaReproductor.prototype.audioPorDefecto = function () {
 PantallaReproductor.prototype.videoCompatible = function () {
   var v = this.info && this.info.video;
   if (!v) return true;
-  if (!this.enTele && !/\.(mp4|m4v|webm|mkv|mov)$/i.test(this.peli.ruta)) return false;
-  return (this.enTele ? VIDEO_TELE : VIDEO_NAVEGADOR).indexOf(v.codec) >= 0;
+  if (!this.enTele) return /\.(mp4|m4v|webm|mkv|mov)$/i.test(this.peli.ruta) && VIDEO_NAVEGADOR.indexOf(v.codec) >= 0;
+  return CONTENEDORES_TELE.indexOf(MC.extension(this.peli.ruta).toLowerCase()) >= 0 && this.videoCopiable(VIDEO_TELE);
+};
+
+/** Si la imagen puede viajar tal cual (solo se cambia el envoltorio y, si hace falta, el sonido). */
+PantallaReproductor.prototype.videoCopiable = function (lista) {
+  var v = this.info && this.info.video;
+  if (!v) return true;
+  if (!this.enTele) return this.videoCompatible();
+  if ((lista || VIDEO_COPIA_TELE).indexOf(v.codec) < 0) return false;
+  if (v.codec === 'h264' && v.bits > 8) return false; // H.264 de 10 bits (mucho anime): ninguna tele lo decodifica
+  return !(v.ancho > MAX_ANCHO_TELE);
 };
 
 PantallaReproductor.prototype.audioCompatible = function (audio) {
-  return !audio || (this.enTele ? AUDIO_TELE : AUDIO_NAVEGADOR).indexOf(audio.codec) >= 0;
+  if (!audio) return true;
+  if (this.enTele && audio.canales > 2) return AUDIO_TELE_MULTICANAL.indexOf(audio.codec) >= 0;
+  return (this.enTele ? AUDIO_TELE : AUDIO_NAVEGADOR).indexOf(audio.codec) >= 0;
 };
 
+/** La pista de audio que suena ahora (la elegida o la de por defecto). */
+PantallaReproductor.prototype.audioActual = function () {
+  var audios = this.info ? this.info.audios : [];
+  for (var i = 0; i < audios.length; i++) if (audios[i].n === this.audioN) return audios[i];
+  return this.audioPorDefecto();
+};
+
+/** directo: el archivo tal cual · audio: la imagen tal cual y el sonido convertido (también vale para
+    cambiar solo el envoltorio, de AVI a MPEG-TS) · video: todo convertido a H.264. */
 PantallaReproductor.prototype.elegirModo = function () {
   if (!this.info) return 'directo';
-  if (!this.videoCompatible()) return 'video';
-  if (!this.audioCompatible(this.audioPorDefecto())) return 'audio';
-  return 'directo';
+  if (this.videoCompatible() && this.audioCompatible(this.audioPorDefecto())) return 'directo';
+  return this.videoCopiable() ? 'audio' : 'video';
 };
 
 PantallaReproductor.prototype.abrir = function (inicio) {
@@ -196,10 +235,20 @@ PantallaReproductor.prototype.abrirEn = function (inicio) {
       (this.modo === 'audio' ? '&video=copia' : '') + (this.enTele ? '' : '&formato=web');
     inicio = 0;
   }
+  var sonido = this.audioActual(), multicanal = this.enTele && sonido && sonido.canales > 2;
   this.etiquetaModo.textContent = this.modo === 'video' ? 'Convertido en el ordenador para esta pantalla'
-    : this.modo === 'audio' ? 'Audio convertido en el ordenador' : '';
+    : this.modo === 'audio' ? (multicanal ? 'Sonido ' + nombreCanalesInfo(Math.min(sonido.canales, 6)) +
+      ' en Dolby Digital (convertido en el ordenador)' : 'Adaptado en el ordenador para esta pantalla') : '';
+  var preparando = this.modo === 'directo' ? '' : 'Preparando la película en el ordenador…';
+  // Si la tele se queda atascada sin dar error (pasa con algunos archivos), no se espera para siempre.
+  var apertura = this.aperturas;
+  clearTimeout(this.tArranque);
+  this.tArranque = setTimeout(function () {
+    if (!yo.listo && apertura === yo.aperturas && MC.pantalla === yo && !yo.error) yo.errorMotor('TIMEOUT');
+  }, this.modo === 'directo' ? ESPERA_DIRECTO : ESPERA_CONVERTIDO);
   this.motor.abrir(url, inicio, {
     listo: function () {
+      clearTimeout(yo.tArranque);
       yo.listo = true;
       if (!yo.preferenciasAplicadas) {
         yo.preferenciasAplicadas = true;
@@ -213,7 +262,7 @@ PantallaReproductor.prototype.abrirEn = function (inicio) {
     tiempo: function () { yo.pintarTiempo(); },
     cargando: function (si, pct) {
       MC.clase(yo.cargando, 'visible', si);
-      yo.cargandoTexto.textContent = si && pct ? pct + ' %' : '';
+      yo.cargandoTexto.textContent = !si ? '' : pct ? pct + ' %' : yo.listo ? '' : preparando;
     },
     fin: function () { yo.terminar(); },
     error: function (texto) { yo.errorMotor(texto); },
@@ -223,9 +272,11 @@ PantallaReproductor.prototype.abrirEn = function (inicio) {
 
 /** Si la tele no puede con el archivo, se prueba convirtiendo: primero solo el audio, luego todo. */
 PantallaReproductor.prototype.errorMotor = function (texto) {
+  clearTimeout(this.tArranque);
+  if (texto === 'TIMEOUT') texto = 'La tele no ha conseguido empezar a reproducirla.';
   if (this.info && this.modo !== 'video') {
     var antes = this.modo;
-    this.modo = this.modo === 'directo' && this.videoCompatible() ? 'audio' : 'video';
+    this.modo = this.modo === 'directo' && this.videoCopiable() ? 'audio' : 'video';
     if (antes === 'directo') MC.aviso('Esta pantalla no puede con el archivo original: MiCine lo está convirtiendo en el ordenador.');
     var t = this.listo ? this.tiempo() : this.posicion;
     this.motor.cerrar();
@@ -472,6 +523,8 @@ PantallaReproductor.prototype.elegirAudio = function (opcion) {
   var t = this.tiempo();
   this.audioN = opcion.id;
   if (this.modo === 'directo') this.modo = this.videoCompatible() ? 'audio' : 'video';
+  // Solo se convertía el sonido y la pista nueva ya la reproduce la tele: se vuelve al archivo original.
+  else if (this.modo === 'audio' && this.audioCompatible(opcion.info) && this.videoCompatible()) this.modo = 'directo';
   this.motor.cerrar();
   this.abrir(t);
 };
@@ -515,18 +568,27 @@ PantallaReproductor.prototype.esSubActual = function (valor) {
   return a.tipo === valor.tipo && (a.tipo === 'interno' ? a.id === valor.id : a.clave === valor.clave);
 };
 
-/** Recuerda el último idioma elegido; si el audio no es español y hay subtítulos en español, los pone. */
+/** Cuanto más, mejor: los canales primero (el 5.1 antes que el estéreo) y, a igualdad, la que no hay que convertir. */
+PantallaReproductor.prototype.puntosAudio = function (opcion) {
+  var canales = opcion.info && opcion.info.canales ? opcion.info.canales : 0;
+  return canales * 2 + (this.audioCompatible(opcion.info) ? 1 : 0);
+};
+
+/** Recuerda el último idioma elegido y, de ese idioma, pone la pista con más canales (el 5.1 si lo hay).
+    Si el audio no es español y hay subtítulos en español, los pone. */
 PantallaReproductor.prototype.aplicarPreferencias = function () {
   var pref = MC.leer('preferencias', null) || {};
   var audios = this.opcionesAudio(), activo = null, i;
   for (i = 0; i < audios.length; i++) if (audios[i].activa) activo = audios[i];
-  if (pref.audio) {
+  var idioma = pref.audio || (activo && activo.idioma) || null;
+  if (idioma) {
+    var mejor = null;
     for (i = 0; i < audios.length; i++) {
-      if (audios[i].idioma === pref.audio) {
-        if (!audios[i].activa) this.elegirAudio(audios[i]);
-        activo = audios[i];
-        break;
-      }
+      if (audios[i].idioma === idioma && (!mejor || this.puntosAudio(audios[i]) > this.puntosAudio(mejor))) mejor = audios[i];
+    }
+    if (mejor) {
+      if (!mejor.activa) this.elegirAudio(mejor);
+      activo = mejor;
     }
   }
   var quiero = pref.subs;
@@ -614,8 +676,14 @@ PantallaReproductor.prototype.abrirPanel = function () {
   var audios = this.opcionesAudio(), subs = this.opcionesSubtitulos(), i;
   var columnas = [
     { titulo: 'Audio', items: [], i: 0 },
-    { titulo: 'Subtítulos', items: [], i: 0 }
+    { titulo: 'Subtítulos', items: [], i: 0 },
+    { titulo: 'Cómo se ven', items: [], i: 0, estilo: true }
   ];
+  var estilo = MC.estiloSubs();
+  for (i = 0; i < MC.CLAVES_SUBS.length; i++) {
+    var clave = MC.CLAVES_SUBS[i];
+    columnas[2].items.push({ clave: clave, nombre: MC.OPCIONES_SUBS[clave].titulo, detalle: MC.nombreOpcionSubs(clave, estilo[clave]) });
+  }
   for (i = 0; i < audios.length; i++) {
     columnas[0].items.push({ nombre: audios[i].nombre, detalle: audios[i].detalle, valor: audios[i], activo: audios[i].activa });
     if (audios[i].activa) columnas[0].i = i;
@@ -647,10 +715,22 @@ PantallaReproductor.prototype.pintarPanel = function () {
       this.clicEnPanel(el, c, i);
       lista.appendChild(el);
     }
-    caja.appendChild(MC.h('div', { class: 'panel-columna' }, MC.h('h2', null, col.titulo), lista));
+    // Los que baja MiCine de OpenSubtitles llevan su nombre, y ellos piden este aviso donde se eligen.
+    var deOpenSubtitles = false;
+    for (var k = 0; k < col.items.length; k++) if (/OpenSubtitles/.test(col.items[k].nombre || '')) deOpenSubtitles = true;
+    caja.appendChild(MC.h('div', { class: 'panel-columna' }, MC.h('h2', null, col.titulo), lista,
+      deOpenSubtitles ? MC.h('div', { class: 'panel-credito' }, 'Subtítulos proporcionados por OpenSubtitles.com') : null));
   }
   p.el.appendChild(caja);
-  p.el.appendChild(MC.h('div', { class: 'panel-ayuda' }, 'Pulsa VOLVER para seguir viendo'));
+  var enEstilo = p.columnas[p.col].estilo;
+  p.el.appendChild(MC.h('div', { class: 'panel-ayuda' },
+    enEstilo ? 'OK cambia la opción  ·  VOLVER para seguir viendo' : 'Pulsa VOLVER para seguir viendo'));
+  if (enEstilo) {
+    // Muestra abajo, donde salen los subtítulos, con el estilo elegido.
+    var muestra = MC.h('div', { class: 'subtitulos' }, MC.h('span', null, 'Así se verán los subtítulos'));
+    MC.pintarEstiloSubs(muestra, MC.estiloSubs());
+    p.el.appendChild(muestra);
+  }
 };
 
 PantallaReproductor.prototype.clicEnPanel = function (el, c, i) {
@@ -680,6 +760,15 @@ PantallaReproductor.prototype.teclaPanel = function (t) {
 };
 
 PantallaReproductor.prototype.elegirEnPanel = function (c, item) {
+  if (item.clave) {
+    // «Cómo se ven»: OK pasa a la opción siguiente y se ve al momento.
+    var estilo = MC.estiloSubs();
+    MC.cambiarOpcionSubs(estilo, item.clave, 1);
+    MC.guardarEstiloSubs(estilo);
+    item.detalle = MC.nombreOpcionSubs(item.clave, estilo[item.clave]);
+    MC.pintarEstiloSubs(this.subs, estilo);
+    return;
+  }
   var pref = MC.leer('preferencias', null) || {}, lista = this.panel.columnas[c].items;
   for (var i = 0; i < lista.length; i++) lista[i].activo = lista[i] === item;
   if (c === 0) {

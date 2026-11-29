@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -18,6 +19,8 @@ namespace MiCine
         public string Titulo;
         public int? Anio, Temporada, Episodio;
         public string Calidad;       // "4K", "1080p", "720p" o null
+        /// <summary>Películas: el título de la carpeta si dice más que el del archivo (para buscar en TMDB).</summary>
+        public string Pista;
 
         public bool EsEpisodio { get { return Tipo == "episodio"; } }
     }
@@ -241,10 +244,118 @@ namespace MiCine
             }
             if (tituloPeli != "" && !tituloPeli.Contains(" "))
                 tituloPeli = Espacios.Replace(Pegado.Replace(tituloPeli, " "), " ").Trim();
+            string tituloFinal = tituloPeli != "" ? tituloPeli : nombreBase;
             return new Analisis
             {
-                Tipo = "pelicula", Titulo = tituloPeli != "" ? tituloPeli : nombreBase, Anio = anioPeli, Calidad = q,
+                Tipo = "pelicula", Titulo = tituloFinal, Anio = anioPeli, Calidad = q, Pista = PistaDeCarpeta(tituloFinal, carpetas),
             };
+        }
+
+        // ── para elegir bien en TMDB (lo mismo que servidor.py) ─────────────
+
+        static readonly Regex Saga = new Regex(@"(?<![a-z0-9])(?:duolog[ií]a|trilog[ií]a|tetralog[ií]a|pentalog[ií]a|saga|colecci[oó]n|pack|integral|completa)(?![a-z0-9])", I);
+        static readonly Regex RangoNumeros = new Regex(@"(?<![0-9])\d{1,2}(?:\s*(?:-|a|al|y|,)\s*\d{1,2})+(?![0-9])", C);
+        static readonly Dictionary<string, int> Romanos = new Dictionary<string, int>
+        {
+            { "i", 1 }, { "ii", 2 }, { "iii", 3 }, { "iv", 4 }, { "v", 5 }, { "vi", 6 }, { "vii", 7 }, { "viii", 8 },
+        };
+        static readonly Dictionary<string, int> Ordinales = new Dictionary<string, int>
+        {
+            { "segunda", 2 }, { "segundo", 2 }, { "second", 2 }, { "tercera", 3 }, { "tercero", 3 }, { "tercer", 3 }, { "third", 3 },
+            { "cuarta", 4 }, { "cuarto", 4 }, { "fourth", 4 }, { "quinta", 5 }, { "quinto", 5 }, { "fifth", 5 },
+        };
+
+        /// <summary>Palabras de un título sin números de saga, esos números y el del final.</summary>
+        public sealed class Piezas
+        {
+            public readonly List<string> Base = new List<string>();
+            public readonly HashSet<int> Numeros = new HashSet<int>();
+            public int? Final;
+        }
+
+        /// <summary>
+        /// «Shrek tercero» → ([shrek], {3}, 3); «Shrek 4-D» → ([shrek], ∅, null): lo del 3D o 4-D no cuenta.
+        /// La primera palabra nunca es número de saga («300», «2 Fast 2 Furious», «V de Vendetta»).
+        /// </summary>
+        public static Piezas Trocear(string texto)
+        {
+            string[] palabras = Normalizar(texto).Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var limpias = new List<string>();
+            for (int i = 0; i < palabras.Length; )
+            {
+                string p = palabras[i];
+                if (p.Length == 2 && p[1] == 'd' && p[0] >= '2' && p[0] <= '4') i++;
+                else if ((p == "2" || p == "3" || p == "4") && i + 1 < palabras.Length && palabras[i + 1] == "d") i += 2;
+                else { limpias.Add(p); i++; }
+            }
+            var r = new Piezas();
+            for (int i = 0; i < limpias.Count; i++)
+            {
+                string p = limpias[i];
+                int? n = null;
+                if (i > 0)
+                {
+                    int v;
+                    if (p.Length <= 2 && p.All(c => c >= '0' && c <= '9')) n = int.Parse(p, CultureInfo.InvariantCulture);
+                    else if (Romanos.TryGetValue(p, out v) || Ordinales.TryGetValue(p, out v)) n = v;
+                }
+                if (n == null) r.Base.Add(p); else r.Numeros.Add(n.Value);
+                if (i == limpias.Count - 1) r.Final = n;
+            }
+            return r;
+        }
+
+        /// <summary>Levenshtein (los títulos son cortos).</summary>
+        static int Distancia(string a, string b)
+        {
+            if (a.Length > 80) a = a.Substring(0, 80);
+            if (b.Length > 80) b = b.Substring(0, 80);
+            var fila = new int[b.Length + 1];
+            for (int j = 0; j <= b.Length; j++) fila[j] = j;
+            for (int i = 1; i <= a.Length; i++)
+            {
+                int anterior = fila[0];
+                fila[0] = i;
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    int arriba = fila[j];
+                    fila[j] = Math.Min(Math.Min(fila[j] + 1, fila[j - 1] + 1), anterior + (a[i - 1] != b[j - 1] ? 1 : 0));
+                    anterior = arriba;
+                }
+            }
+            return fila[b.Length];
+        }
+
+        /// <summary>
+        /// De 0 a 1: palabras en común o letras casi iguales («spiderman» y «spider man»); si el nombre
+        /// empieza por lo buscado («gru» → «gru mi villano favorito») cuenta al menos 0,6.
+        /// </summary>
+        public static double Parecido(List<string> buscado, List<string> nombre)
+        {
+            if (buscado.Count == 0 || nombre.Count == 0) return 0;
+            var a = new HashSet<string>(buscado, StringComparer.Ordinal);
+            var b = new HashSet<string>(nombre, StringComparer.Ordinal);
+            double s = 2.0 * a.Count(b.Contains) / (a.Count + b.Count);
+            string x = string.Concat(buscado), y = string.Concat(nombre);
+            s = Math.Max(s, 1 - (double)Distancia(x, y) / Math.Max(x.Length, y.Length));
+            if (nombre.Count > buscado.Count && nombre.Take(buscado.Count).SequenceEqual(buscado, StringComparer.Ordinal)) s = Math.Max(s, 0.6);
+            return s;
+        }
+
+        /// <summary>
+        /// El título más completo de la carpeta, si dice más que el del archivo: «Panda1BD1080» en «Duologia Kung
+        /// Fu Panda» → «kung fu panda»; «GruM1080» en «Gru, mi villano favorito» → «gru mi villano favorito».
+        /// </summary>
+        static string PistaDeCarpeta(string titulo, List<string> carpetas)
+        {
+            if (carpetas.Count == 0) return null;
+            int? anio;
+            string t = Limpiar(carpetas[carpetas.Count - 1], out anio);
+            t = RangoNumeros.Replace(Saga.Replace(t, " "), " ");
+            List<string> deCarpeta = Trocear(t).Base, delArchivo = Trocear(titulo).Base;
+            if (delArchivo.Count > 0 && deCarpeta.Count > delArchivo.Count && delArchivo.All(deCarpeta.Contains))
+                return string.Join(" ", deCarpeta);
+            return null;
         }
 
         /// <summary>Minúsculas, sin tildes y solo letras y números separados por un espacio.</summary>

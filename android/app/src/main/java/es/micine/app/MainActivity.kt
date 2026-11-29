@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
@@ -75,6 +76,13 @@ class MainActivity : AppCompatActivity() {
     private var tele = false
     private var enfoqueInicial = false
 
+    /** Solo en la tele: la columna de secciones y el abecedario, a la izquierda. */
+    private var lateral: LateralTele? = null
+
+    /** Letra → posición de su primer título en la cuadrícula «de la A a la Z» que se ve (para el abecedario). */
+    private var letras: Map<Char, Int> = emptyMap()
+    private var menuBuscar: MenuItem? = null
+
     private val ids = IdsEstables()
 
     private val reloj = Handler(Looper.getMainLooper())
@@ -85,13 +93,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Atrás: de una sección se vuelve a Inicio y de Descargas al catálogo; desde Inicio se sale. */
+    /**
+     * Atrás: desde la columna de la izquierda (tele) se vuelve a la carátula donde se estaba; de una sección,
+     * a Inicio, y de Descargas, al catálogo; desde Inicio se sale.
+     */
     private val atras = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
-            if (pestana == R.id.nav_descargas) {
-                elegirPestana(R.id.nav_peliculas)
-            } else {
-                elegirSeccion(null)
+            val izquierda = lateral
+            if (izquierda != null && izquierda.tieneFoco && izquierda.volverALista()) return
+            when {
+                pestana == R.id.nav_descargas && !soloDescargas -> elegirPestana(R.id.nav_peliculas)
+                seccion != null && seccionesVisibles().isNotEmpty() -> elegirSeccion(null)
+                else -> {
+                    // Lista vacía con el foco a la izquierda, en Inicio: se sale como siempre.
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
             }
         }
     }
@@ -114,6 +131,19 @@ class MainActivity : AppCompatActivity() {
             tarjeta.versiones.firstNotNullOfOrNull { infos[it.ruta] }
 
         override fun urlImagen(ruta: String): String = sesion.api().absoluta(ruta)
+    }
+
+    private val manejoLateral = object : ManejoLateral {
+        override fun irSeccion(id: String?) {
+            pestana = R.id.nav_peliculas // también desde Descargas: así se marca bien su pestaña arriba
+            elegirSeccion(id)
+        }
+
+        override fun buscar() {
+            menuBuscar?.expandActionView()
+        }
+
+        override fun ajustes() = mostrarAjustes(this@MainActivity)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -152,10 +182,13 @@ class MainActivity : AppCompatActivity() {
         val anchoDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
         val columnas: Int
         val anchoFilaDp: Float
+        // En la tele, con catálogo, la columna de secciones y el abecedario van a la izquierda de la lista.
+        val conLateral = tele && !soloDescargas
         if (tele) {
-            adaptarATele()
-            columnas = ((anchoDp - 96) / 120).toInt().coerceAtLeast(4)
-            anchoFilaDp = (anchoDp - 96 - 16) / 6.5f
+            adaptarATele(conLateral)
+            val anchoListaDp = anchoDp - if (conLateral) MARGENES_CON_LATERAL_DP else MARGENES_TELE_DP
+            columnas = ((anchoListaDp - 16) / 120).toInt().coerceAtLeast(4)
+            anchoFilaDp = (anchoListaDp - 32) / 6.5f
         } else {
             columnas = (anchoDp / 130).toInt().coerceAtLeast(2)
             anchoFilaDp = ((anchoDp - 16) / 3.3f).coerceAtMost(170f)
@@ -169,6 +202,17 @@ class MainActivity : AppCompatActivity() {
         listaPeliculas.adapter = adaptadorCatalogo
         listaDescargas.layoutManager = LinearLayoutManager(this)
         listaDescargas.adapter = adaptadorDescargas
+        if (conLateral) {
+            val izquierda = LateralTele(
+                findViewById(R.id.lateral), findViewById(R.id.lateralSecciones), findViewById(R.id.abecedario),
+                listaPeliculas, listaDescargas, adaptadorCatalogo, manejoLateral,
+            )
+            lateral = izquierda
+            window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener { _, nuevo ->
+                izquierda.alCambiarFoco(nuevo)
+                actualizarAtras() // con el foco a la izquierda, Atrás vuelve a la lista
+            }
+        }
 
         navegacion.setOnItemSelectedListener {
             pestana = it.itemId
@@ -203,13 +247,17 @@ class MainActivity : AppCompatActivity() {
         if (intent.getBooleanExtra(EXTRA_VER_DESCARGAS, false)) elegirPestana(R.id.nav_descargas)
     }
 
-    /** Tele: margen de seguridad en los bordes (algunas recortan la imagen) y pestañas arriba. */
-    private fun adaptarATele() {
+    /**
+     * Tele: margen de seguridad en los bordes (algunas recortan la imagen) y pestañas arriba.
+     * [conLateral]: la columna de secciones va más pegada al borde izquierdo.
+     */
+    private fun adaptarATele(conLateral: Boolean) {
         val lado = dp(40)
         val borde = dp(20)
         (findViewById<View>(R.id.barra).layoutParams as ViewGroup.MarginLayoutParams).setMargins(lado, borde, lado, 0)
         (pestanas.layoutParams as ViewGroup.MarginLayoutParams).setMargins(lado, 0, lado, dp(4))
-        (findViewById<View>(R.id.contenido).layoutParams as ViewGroup.MarginLayoutParams).setMargins(lado, 0, lado, borde)
+        (findViewById<View>(R.id.cuerpo).layoutParams as ViewGroup.MarginLayoutParams)
+            .setMargins(if (conLateral) dp(MARGEN_LATERAL_DP) else lado, 0, lado, borde)
         pestanas.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
                 if (cambiandoSecciones) return
@@ -245,7 +293,10 @@ class MainActivity : AppCompatActivity() {
                 pestanas.removeAllTabs()
                 pestanas.addTab(pestanas.newTab().setText("Inicio").setTag(Destino(R.id.nav_peliculas, null)), false)
                 lista.forEach { pestanas.addTab(pestanas.newTab().setText(it.titulo).setTag(Destino(R.id.nav_peliculas, it.id)), false) }
-                pestanas.addTab(pestanas.newTab().setText("Descargas").setTag(Destino(R.id.nav_descargas, null)), false)
+                // En la tele no se descarga; la pestaña solo sale si quedó alguna de una versión anterior.
+                if (descargas.todas().isNotEmpty()) {
+                    pestanas.addTab(pestanas.newTab().setText("Descargas").setTag(Destino(R.id.nav_descargas, null)), false)
+                }
             }
             val actual = Destino(pestana, if (pestana == R.id.nav_peliculas) seccion else null)
             (0 until pestanas.tabCount).mapNotNull { pestanas.getTabAt(it) }.firstOrNull { it.tag == actual }
@@ -306,6 +357,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!soloDescargas) cargar() // también recoge el progreso al volver del reproductor
+        // Si MiCine estaba preparando copias para descargar, se sigue preguntando por ellas.
+        if (!soloDescargas && descargasPermitidas(this)) descargas.vigilar(sesion.api())
         reloj.post(tictac)
     }
 
@@ -323,6 +376,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.principal, menu)
         val elementoBuscar = menu.findItem(R.id.accion_buscar)
+        menuBuscar = elementoBuscar
         val buscador = elementoBuscar.actionView as SearchView
         buscador.queryHint = "Buscar película o serie…"
         buscador.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
@@ -369,8 +423,16 @@ class MainActivity : AppCompatActivity() {
             instalarEnLaTele()
             true
         }
+        R.id.accion_ajustes -> {
+            mostrarAjustes(this)
+            true
+        }
         else -> super.onOptionsItemSelected(item)
     }
+
+    /** En la tele, las flechas junto a la columna de la izquierda las atiende antes [LateralTele]. */
+    override fun dispatchKeyEvent(evento: KeyEvent): Boolean =
+        lateral?.tecla(evento, currentFocus) == true || super.dispatchKeyEvent(evento)
 
     /** La dirección que hay que escribir en la app Downloader de la Fire TV. */
     private fun instalarEnLaTele() {
@@ -386,7 +448,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Instalar MiCine en la tele")
             .setMessage(mensaje)
             .setPositiveButton("Copiar dirección") { _, _ ->
-                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("MiCine", url))
+                ContextCompat.getSystemService(this, ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("MiCine", url))
                 aviso("Dirección copiada")
             }
             .setNegativeButton("Cerrar", null)
@@ -436,8 +498,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun actualizarAtras() {
-        atras.isEnabled = !soloDescargas && !buscando &&
-            (pestana == R.id.nav_descargas || (seccion != null && seccionesVisibles().isNotEmpty()))
+        atras.isEnabled = lateral?.tieneFoco == true || (
+            !soloDescargas && !buscando &&
+                (pestana == R.id.nav_descargas || (seccion != null && seccionesVisibles().isNotEmpty()))
+            )
     }
 
     private fun pintar() {
@@ -445,6 +509,8 @@ class MainActivity : AppCompatActivity() {
         val mensaje = if (pestana == R.id.nav_peliculas) pintarCatalogo(consulta) else pintarDescargas(consulta)
         vacio.text = mensaje
         vacio.isVisible = mensaje.isNotEmpty()
+        lateral?.pintarSecciones(seccionesVisibles(), seccion, enCatalogo = pestana == R.id.nav_peliculas)
+        lateral?.pintarLetras(if (pestana == R.id.nav_peliculas) letras else emptyMap())
         enfocarInicio()
     }
 
@@ -453,6 +519,7 @@ class MainActivity : AppCompatActivity() {
         val catalogo = catalogo
         val elementos = mutableListOf<Elemento>()
         var mensaje = ""
+        letras = emptyMap()
         if (catalogo == null || !catalogo.agrupado) {
             // Servidor antiguo (o aún sin datos): la lista plana de siempre.
             val todas = catalogo?.peliculas.orEmpty()
@@ -478,6 +545,7 @@ class MainActivity : AppCompatActivity() {
                     val pagina = catalogo.paginaSeccion(elegida ?: catalogo.secciones.first(), descargadas)
                     pagina.filas.mapTo(elementos) { ElementoFila(it) }
                     if (pagina.filas.isNotEmpty() && pagina.todas.isNotEmpty()) elementos += ElementoCabecera(pagina.tituloTodas)
+                    letras = primerasPorLetra(pagina.todas.map { it.titulo }, desde = elementos.size)
                     pagina.todas.mapTo(elementos) { ElementoTarjeta(it) }
                 }
                 else -> catalogo.filasInicio(descargadas).mapTo(elementos) { ElementoFila(it) }
@@ -492,7 +560,7 @@ class MainActivity : AppCompatActivity() {
         adaptadorDescargas.actualizar(lista)
         return when {
             lista.isEmpty() && consulta.isNotEmpty() -> "Ninguna descarga coincide con «$filtro»."
-            lista.isEmpty() -> "Aún no has descargado nada.\n\nToca el botón de descarga de una película o de un episodio para guardarlo en el móvil y verlo sin conexión."
+            lista.isEmpty() -> "Aún no has descargado nada.\n\nToca el botón de descarga de una película o de un episodio para guardarlo en ${elAparato(this)} y verlo sin conexión."
             else -> ""
         }
     }
@@ -536,7 +604,7 @@ class MainActivity : AppCompatActivity() {
     private fun confirmarSalir() {
         MaterialAlertDialogBuilder(this)
             .setTitle("¿Cerrar sesión?")
-            .setMessage("Tus películas descargadas seguirán en el móvil.")
+            .setMessage("Tus películas descargadas seguirán en ${elAparato(this)}.")
             .setPositiveButton("Cerrar sesión") { _, _ ->
                 val api = sesion.api()
                 ambitoApp.launch { runCatching { api.logout() } }
@@ -623,7 +691,7 @@ class MainActivity : AppCompatActivity() {
             val visto = progresoLocal.leer(d.ruta)
             fila.estado.text = when (info.estado) {
                 EstadoDescarga.COMPLETA -> buildString {
-                    append("En el móvil · ${formatoTamano(info.total)}")
+                    append("En ${elAparato(this@MainActivity)} · ${formatoTamano(info.total)}")
                     if (visto?.vista == true) append(" · Vista")
                     else if (visto != null && visto.segundos > 15) append(" · Vas por ${formatoTiempo((visto.segundos * 1000).toLong())}")
                 }
@@ -648,5 +716,11 @@ class MainActivity : AppCompatActivity() {
         /** Desde la ficha de una serie: «Ver descargas». */
         const val EXTRA_VER_DESCARGAS = "ver_descargas"
         private const val CAMBIO_DESCARGA = "descarga"
+
+        // Ancho que no es de la lista en la tele: márgenes de 40 dp a cada lado; con la columna de la izquierda,
+        // 16 dp de margen a ese lado, las secciones (68), el abecedario (30) y su separación (4).
+        private const val MARGEN_LATERAL_DP = 16
+        private const val MARGENES_TELE_DP = 80
+        private const val MARGENES_CON_LATERAL_DP = MARGEN_LATERAL_DP + 40 + 68 + 30 + 4
     }
 }

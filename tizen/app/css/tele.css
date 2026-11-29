@@ -182,26 +182,56 @@ html.reproduciendo, html.reproduciendo body { background: transparent; }
   position: absolute; left: 10px; bottom: 18px; padding: 4px 12px; border-radius: 8px;
   background: rgba(0, 0, 0, .78); color: #fff; font-size: 24px; font-weight: bold;
 }
+.tarjeta-etiqueta.descargando {
+  left: 0; right: 0; bottom: 0; border-radius: 0; padding: 6px 2px; text-align: center; white-space: nowrap;
+  background: rgba(245, 165, 36, .95); color: #1a1205; font-size: 20px;
+}
 .tarjeta.todo .tarjeta-caja { background: #17171d; border: 3px solid #2c2c35; }
 .tarjeta.todo .tarjeta-titulo { top: 110px; bottom: auto; text-align: center; font-size: 30px; color: #f2f2f5; }
 .tarjeta.foco { -webkit-transform: scale(1.12); transform: scale(1.12); z-index: 2; }
 .tarjeta.foco .tarjeta-caja { box-shadow: 0 0 0 5px #f2f2f5, 0 18px 40px rgba(0, 0, 0, .7); }
 
-/* Abecedario (en las pestañas): a la izquierda de las filas; con el foco, la letra en blanco. */
+/* Lateral (con secciones): a la izquierda, siempre a la vista, la columna de secciones y, a su derecha,
+   el abecedario. Las filas y la cabecera empiezan más a la derecha para dejarles sitio. */
+.inicio.con-lateral .heroe { left: 240px; }
+.inicio.con-lateral .fila-titulo { margin-left: 240px; }
+.inicio.con-lateral .fila-tarjetas { padding-left: 240px; }
+/* Tapa lo que asoma a la izquierda de las filas (la tarjeta anterior al desplazarlas). */
+.lat-tapa { display: none; position: absolute; left: 0; top: 600px; width: 216px; height: 480px; background: #0b0b0f; z-index: 2; }
+.con-lateral .lat-tapa { display: block; }
+
+.lat-secciones {
+  display: none; position: absolute; left: 10px; top: 136px; width: 132px; padding: 8px 0;
+  border-radius: 24px; z-index: 3;
+  -webkit-transition: background .2s; transition: background .2s;
+}
+.con-lateral .lat-secciones { display: block; }
+.lat-secciones.activo, .abecedario.activo { background: rgba(0, 0, 0, .55); }
+.lat-item {
+  position: relative; height: 76px; margin: 0 8px 8px; padding-top: 10px; border-radius: 18px;
+  text-align: center; color: #8a8a95;
+}
+.lat-item .icono { display: block; width: 34px; height: 34px; margin: 0 auto 4px; }
+.lat-nombre {
+  display: block; padding: 0 4px; font-size: 20px; font-weight: bold; line-height: 26px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lat-item.activa { color: #fff; }
+.lat-item.activa:before {
+  content: ''; position: absolute; left: -8px; top: 18px; bottom: 18px; width: 5px; border-radius: 3px; background: #e5484d;
+}
+.lat-item.foco { background: #f2f2f5; color: #0b0b0f; }
+.lat-item.aparte { margin-top: 22px; }
+
+/* Abecedario (en las pestañas): con el foco, la letra en blanco. */
 .abecedario {
-  display: none; position: absolute; left: 14px; top: 136px; width: 64px; padding: 6px 0;
-  border-radius: 32px; text-align: center; z-index: 3;
+  display: none; position: absolute; left: 152px; top: 136px; width: 60px; padding: 6px 0;
+  border-radius: 30px; text-align: center; z-index: 3;
   -webkit-transition: background .2s; transition: background .2s;
 }
 .abecedario.visible { display: block; }
-/* Tapa lo que asoma a la izquierda de las filas (la tarjeta anterior al desplazarlas) bajo las letras. */
-.abecedario:before {
-  content: ''; position: absolute; left: -14px; top: 464px; width: 82px; height: 480px;
-  background: #0b0b0f; z-index: -1;
-}
-.abecedario.activo { background: rgba(0, 0, 0, .55); }
 .abc-letra {
-  height: 33px; line-height: 33px; font-size: 22px; font-weight: bold; color: #3f3f4a;
+  height: 31px; line-height: 31px; font-size: 22px; font-weight: bold; color: #3f3f4a;
   -webkit-transition: -webkit-transform .15s; transition: transform .15s;
 }
 .abc-letra.hay { color: #8a8a95; }
@@ -286,6 +316,33 @@ html.reproduciendo, html.reproduciendo body { background: transparent; }
 .chip.activa { border-color: #f2f2f5; color: #f2f2f5; font-weight: bold; }
 .chip.foco { background: #f2f2f5; border-color: #f2f2f5; color: #0b0b0f; }
 
+/* ── Ajustes ──────────────────────────────────────────────────────── */
+
+.ajustes-titulo { position: absolute; left: 160px; top: 140px; font-size: 64px; }
+.ajustes-ayuda { position: absolute; right: 160px; top: 168px; font-size: 26px; color: #8a8a95; }
+.ajustes-seccion {
+  position: absolute; left: 160px; top: 250px; font-size: 28px; color: #8a8a95;
+  letter-spacing: 2px; text-transform: uppercase;
+}
+.ajustes-lista { position: absolute; left: 160px; top: 300px; width: 1000px; }
+.ajuste {
+  height: 72px; line-height: 72px; margin-bottom: 10px; padding: 0 36px; border-radius: 36px;
+  font-size: 34px; color: #d0d0d6; white-space: nowrap;
+}
+.ajuste-nombre { display: inline-block; width: 420px; }
+.ajuste-valor { display: inline-block; min-width: 330px; text-align: center; font-weight: bold; color: #fff; }
+.ajuste-flecha { font-size: 44px; color: #6a6a75; }
+.ajuste.foco { background: #f2f2f5; color: #0b0b0f; }
+.ajuste.foco .ajuste-valor, .ajuste.foco .ajuste-flecha { color: #0b0b0f; }
+.ajuste-boton { margin-top: 24px; font-size: 30px; color: #a3a3ad; }
+/* Muestra: una «escena» oscura con los subtítulos abajo, como en la película. */
+.muestra-subs {
+  position: absolute; left: 160px; top: 750px; width: 1600px; height: 280px; border-radius: 18px; overflow: hidden;
+  background: -webkit-linear-gradient(-30deg, #3b4d66 0%, #5a4634 55%, #1d1c24 100%);
+  background: linear-gradient(120deg, #3b4d66 0%, #5a4634 55%, #1d1c24 100%);
+}
+.muestra-subs .subtitulos { left: 40px; right: 40px; bottom: 26px; }
+
 /* ── Buscar ───────────────────────────────────────────────────────── */
 
 .buscador { position: absolute; left: 96px; top: 140px; width: 1000px; white-space: nowrap; }
@@ -313,6 +370,19 @@ html.reproduciendo, html.reproduciendo body { background: transparent; }
   font-size: 52px; line-height: 1.25; color: #fff; background: rgba(0, 0, 0, .55);
   text-shadow: 0 0 6px #000, 2px 2px 3px #000;
 }
+/* Estilo elegido en Ajustes (o en «Audio y subtítulos»): tamaño, color, fondo y letra. */
+.subtitulos.st-pequeno span { font-size: 40px; }
+.subtitulos.st-grande span { font-size: 64px; }
+.subtitulos.st-enorme span { font-size: 78px; }
+.subtitulos.sc-amarillo span { color: #ffe14d; }
+.subtitulos.sc-cian span { color: #7ee6ff; }
+.subtitulos.sc-verde span { color: #8cff7a; }
+.subtitulos.sf-negro span { background: rgba(0, 0, 0, .92); }
+.subtitulos.sf-ninguno span {
+  background: transparent;
+  text-shadow: -3px -3px 0 #000, 3px -3px 0 #000, -3px 3px 0 #000, 3px 3px 0 #000, 0 0 10px #000;
+}
+.subtitulos.sl-negrita span { font-weight: bold; }
 
 .cargando { display: none; position: absolute; left: 900px; top: 470px; width: 120px; text-align: center; }
 .cargando.visible { display: block; }
@@ -381,8 +451,8 @@ html.reproduciendo, html.reproduciendo body { background: transparent; }
 .boton-video.foco { background: #f2f2f5; color: #0b0b0f; }
 
 .panel-pistas { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: rgba(0, 0, 0, .85); }
-.panel-columnas { position: absolute; left: 260px; top: 140px; width: 1500px; white-space: nowrap; }
-.panel-columna { display: inline-block; vertical-align: top; width: 660px; margin-right: 60px; white-space: normal; }
+.panel-columnas { position: absolute; left: 160px; top: 160px; width: 1640px; white-space: nowrap; }
+.panel-columna { display: inline-block; vertical-align: top; width: 490px; margin-right: 50px; white-space: normal; }
 .panel-columna h2 { font-size: 44px; margin-bottom: 30px; }
 .panel-lista { max-height: 760px; overflow: hidden; }
 .panel-item { padding: 16px 20px; border-radius: 10px; font-size: 34px; color: #a3a3ad; }
@@ -391,7 +461,8 @@ html.reproduciendo, html.reproduciendo body { background: transparent; }
 .panel-marca { display: inline-block; width: 52px; }
 .panel-marca .icono { width: 34px; height: 34px; margin-top: -6px; }
 .panel-detalle { margin-left: 16px; font-size: 26px; font-weight: normal; opacity: .75; }
-.panel-ayuda { position: absolute; left: 260px; bottom: 80px; font-size: 28px; color: #a3a3ad; }
+.panel-credito { margin: 18px 0 0 20px; font-size: 22px; color: #8a8a95; }
+.panel-ayuda { position: absolute; left: 160px; top: 70px; font-size: 28px; color: #a3a3ad; }
 
 /* «Siguiente episodio»: abajo a la derecha mientras acaba; al terminar, con la pantalla oscurecida. */
 .siguiente { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; pointer-events: none; }
